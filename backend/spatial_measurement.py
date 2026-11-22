@@ -41,12 +41,15 @@ explicit UIImage orientation) before suspecting the math below.
 from __future__ import annotations
 
 import base64
+import json
 import math
+import os
+import time
 from io import BytesIO
 from typing import Any
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 # Minimum number of valid depth samples along the mask's bottom contour
 # before a footprint is trusted enough to report a size.
@@ -55,6 +58,90 @@ _MIN_VALID_SAMPLES = 5
 # Depth values at or below this (metres) are treated as "no real sample" —
 # matches how the iOS encoder leaves unmeasured pixels at 0.
 _MIN_VALID_DEPTH_M = 0.05
+
+# Set DEBUG_SIZING=true in backend/.env (or env) to dump intermediate images
+# and verbose per-sample logs to backend/debug_sizing/.
+_DEBUG = os.getenv("DEBUG_SIZING", "").lower() in ("1", "true")
+_DEBUG_DIR = os.path.join(os.path.dirname(__file__), "debug_sizing")
+
+
+def _dbg_dir() -> str:
+    os.makedirs(_DEBUG_DIR, exist_ok=True)
+    return _DEBUG_DIR
+
+
+def _ts() -> str:
+    """Short timestamp for unique debug filenames."""
+    return f"{int(time.time() * 1000) % 100_000_000:08d}"
+
+
+def _save_depth_png(depth: np.ndarray, label: str) -> str:
+    """Save depth array as a grayscale false-colour PNG (closer = brighter).
+    Returns the saved path."""
+    valid = depth > 0
+    vis = np.zeros(depth.shape, dtype=np.uint8)
+    if valid.any():
+        d_min, d_max = float(depth[valid].min()), float(depth[valid].max())
+        d_range = max(d_max - d_min, 1e-4)
+        vis[valid] = ((1.0 - (depth[valid] - d_min) / d_range) * 255).clip(0, 255).astype(np.uint8)
+    path = os.path.join(_dbg_dir(), f"{label}.png")
+    Image.fromarray(vis, mode="L").save(path)
+    return path
+
+
+def _save_mask_png(mask: np.ndarray, label: str) -> str:
+    path = os.path.join(_dbg_dir(), f"{label}.png")
+    Image.fromarray((mask * 255).astype(np.uint8), mode="L").save(path)
+    return path
+
+
+def _save_composite(
+    depth: np.ndarray,
+    mask: np.ndarray,
+    sample_pixels: list[tuple[int, int]],  # (depth-space col, depth-space row)
+    label: str,
+) -> str:
+    """Depth map (greyscale) with mask boundary and sample points overlaid."""
+    valid = depth > 0
+    vis = np.zeros(depth.shape, dtype=np.uint8)
+    if valid.any():
+        d_min, d_max = float(depth[valid].min()), float(depth[valid].max())
+        d_range = max(d_max - d_min, 1e-4)
+        vis[valid] = ((1.0 - (depth[valid] - d_min) / d_range) * 255).clip(0, 255).astype(np.uint8)
+
+    img = Image.fromarray(vis, mode="L").convert("RGB")
+    dh, dw = depth.shape
+    mh, mw = mask.shape
+
+    # Scale mask to depth-map size and draw its outline in green
+    if mw != dw or mh != dh:
+        mask_pil = Image.fromarray((mask * 255).astype(np.uint8)).resize((dw, dh), Image.NEAREST)
+        mask_scaled = np.array(mask_pil) > 127
+    else:
+        mask_scaled = mask
+
+    draw = ImageDraw.Draw(img)
+    # Highlight mask boundary pixels
+    for r in range(dh):
+        for c in range(dw):
+            if not mask_scaled[r, c]:
+                continue
+            is_edge = (
+                (r == 0 or not mask_scaled[r - 1, c])
+                or (r == dh - 1 or not mask_scaled[r + 1, c])
+                or (c == 0 or not mask_scaled[r, c - 1])
+                or (c == dw - 1 or not mask_scaled[r, c + 1])
+            )
+            if is_edge:
+                img.putpixel((c, r), (0, 200, 0))
+
+    # Draw sample points as small red circles
+    for (sc, sr) in sample_pixels:
+        draw.ellipse([sc - 2, sr - 2, sc + 2, sr + 2], fill=(255, 50, 50))
+
+    path = os.path.join(_dbg_dir(), f"{label}.png")
+    img.save(path)
+    return path
 
 
 def decode_depth_png(png_b64: str, min_m: float, max_m: float) -> np.ndarray:
@@ -69,7 +156,24 @@ def decode_depth_png(png_b64: str, min_m: float, max_m: float) -> np.ndarray:
     depth_m = max_m - (pixels / 255.0) * depth_range
     # iOS leaves "no valid depth" pixels at 0, which decodes to max_m above —
     # mask those back out to 0 so they're correctly treated as missing.
-    return np.where(pixels > 0, depth_m, 0.0)
+    result = np.where(pixels > 0, depth_m, 0.0)
+
+    if _DEBUG:
+        valid = result > _MIN_VALID_DEPTH_M
+        if valid.any():
+            vals = result[valid]
+            print(
+                f"  [depth_decode] raw_png={pixels.shape[1]}x{pixels.shape[0]} "
+                f"encoded_range=[{min_m:.3f},{max_m:.3f}]m "
+                f"decoded valid_px={int(valid.sum())}/{result.size} "
+                f"decoded_min={vals.min():.3f}m decoded_max={vals.max():.3f}m "
+                f"decoded_mean={vals.mean():.3f}m decoded_p50={float(np.median(vals)):.3f}m"
+            )
+        else:
+            print(f"  [depth_decode] WARNING: no valid pixels after decode! "
+                  f"raw_png={pixels.shape[1]}x{pixels.shape[0]} range=[{min_m},{max_m}]")
+
+    return result
 
 
 def decode_mask_png(png_b64: str) -> np.ndarray:
@@ -152,9 +256,10 @@ def measure_furniture(
 
     mh, mw = mask.shape
     dh, dw = depth.shape
+    valid_depth_px = int(np.count_nonzero(depth > _MIN_VALID_DEPTH_M))
     print(f"[sizing/lidar] mask={mw}x{mh} depth_map={dw}x{dh} "
           f"depth_range=[{depth_min_m:.2f},{depth_max_m:.2f}]m "
-          f"valid_depth_px={int(np.count_nonzero(depth > _MIN_VALID_DEPTH_M))}/{depth.size}")
+          f"valid_depth_px={valid_depth_px}/{depth.size}")
     if mw == 0 or mh == 0 or dw == 0 or dh == 0:
         print("[sizing/lidar] -> None: empty mask or depth map")
         return None
@@ -165,6 +270,8 @@ def measure_furniture(
         return None
 
     angle = room_rotation_angle(floor_plan_points)
+    print(f"[sizing/lidar] floor_plan_pts={len(floor_plan_points)} "
+          f"room_rotation_angle={math.degrees(angle):.2f}°")
 
     # The intrinsics (fx, fy, cx, cy) are in camera-image space; the depth
     # map is a lower-resolution thumbnail of the same frustum.  Mask pixels
@@ -176,16 +283,25 @@ def measure_furniture(
     # for every ARKit sensor tested.
     cam_w = intrinsics[2] * 2.0  # cx * 2 ≈ imageWidth
     cam_h = intrinsics[5] * 2.0  # cy * 2 ≈ imageHeight
+    fx, fy = intrinsics[0], intrinsics[4]
+    cx, cy = intrinsics[2], intrinsics[5]
+    print(f"[sizing/lidar] intrinsics: fx={fx:.1f} fy={fy:.1f} cx={cx:.1f} cy={cy:.1f} "
+          f"-> cam_img={cam_w:.0f}x{cam_h:.0f}")
+    print(f"[sizing/lidar] mask_cols_with_pixels={cols_with_mask.size} "
+          f"mask_col_span=[{int(cols_with_mask.min())},{int(cols_with_mask.max())}]")
 
     footprint_xz: list[tuple[float, float]] = []
     sample_world: list[np.ndarray] = []
     sample_mask_col: list[int] = []
     sample_floor_z_depth: list[float] = []  # Z-axis depth (not Euclidean) for height
+    _dbg_sample_pixels: list[tuple[int, int]] = []  # depth-space (du, dv) for image overlay
+    _dbg_samples: list[dict] = []
 
     # Sample a bounded number of columns across the footprint — the depth
     # map's resolution is much lower than the mask's, so every column isn't
     # needed or meaningful.
     step = max(1, cols_with_mask.size // 64)
+    skipped_no_depth = 0
     for col in cols_with_mask[::step]:
         rows_in_col = np.where(mask[:, col])[0]
         if rows_in_col.size == 0:
@@ -198,6 +314,10 @@ def measure_furniture(
 
         depth_m = float(depth[dv, du])
         if depth_m <= _MIN_VALID_DEPTH_M:
+            skipped_no_depth += 1
+            if _DEBUG:
+                print(f"    [sample] mask_col={col} bottom_row={bottom_row} "
+                      f"-> depth[{dv},{du}]={depth_m:.4f}m SKIP (no valid depth)")
             continue  # occluded or missing in the original scan
 
         # Scale mask-space pixel → camera-image space for correct unprojection.
@@ -208,7 +328,23 @@ def measure_furniture(
         footprint_xz.append((rx, rz))
         sample_world.append(world)
         sample_mask_col.append(int(col))
-        sample_floor_z_depth.append(depth_m)  # ARKit depth map stores Z depth
+        sample_floor_z_depth.append(depth_m)
+        _dbg_sample_pixels.append((du, dv))
+
+        if _DEBUG:
+            _dbg_samples.append({
+                "mask_col": int(col), "bottom_row": int(bottom_row),
+                "depth_px": [int(du), int(dv)], "depth_m": round(depth_m, 4),
+                "img_uv": [round(img_u, 1), round(img_v, 1)],
+                "world_xyz": [round(float(world[0]), 4), round(float(world[1]), 4), round(float(world[2]), 4)],
+                "rotated_xz": [round(rx, 4), round(rz, 4)],
+            })
+            print(f"    [sample] mask({col},{bottom_row}) -> depth({du},{dv})={depth_m:.3f}m "
+                  f"img_uv=({img_u:.1f},{img_v:.1f}) world=({world[0]:.3f},{world[1]:.3f},{world[2]:.3f}) "
+                  f"rotated=({rx:.3f},{rz:.3f})")
+
+    print(f"[sizing/lidar] columns_sampled={len(cols_with_mask[::step])} "
+          f"valid={len(footprint_xz)} skipped_no_depth={skipped_no_depth}")
 
     if len(footprint_xz) < _MIN_VALID_SAMPLES:
         print(f"[sizing/lidar] -> None: only {len(footprint_xz)} valid depth samples "
@@ -220,10 +356,13 @@ def measure_furniture(
     zs = [p[1] for p in footprint_xz]
     width_m = abs(max(xs) - min(xs))
     depth_m_out = abs(max(zs) - min(zs))
+    print(f"[sizing/lidar] footprint: x_span=[{min(xs):.3f},{max(xs):.3f}] -> width={width_m:.3f}m  "
+          f"z_span=[{min(zs):.3f},{max(zs):.3f}] -> depth={depth_m_out:.3f}m")
 
     # Height: pick several reference columns (closest to camera center) and
     # average their height estimates for robustness.
     cam_pos = camera_position(extrinsics)
+    print(f"[sizing/lidar] camera_world_pos=({cam_pos[0]:.3f},{cam_pos[1]:.3f},{cam_pos[2]:.3f})")
     distances = [float(np.linalg.norm(w - cam_pos)) for w in sample_world]
     # Use up to 3 closest columns to average out noise
     n_ref = min(3, len(distances))
@@ -263,12 +402,47 @@ def measure_furniture(
             intrinsics, extrinsics,
         )
         h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
+
+        print(f"  [height ref_idx={ref_idx}] mask_col={ref_col} "
+              f"floor_depth={ref_floor_depth:.3f}m "
+              f"top_depth={top_depth_m:.3f}m use_top_depth={use_top_depth} "
+              f"bot_px=({ref_u_cam:.1f},{ref_v_bot_cam:.1f}) "
+              f"top_px=({ref_u_cam:.1f},{ref_v_top_cam:.1f}) "
+              f"P_bot_y={P_bot_3d[1]:.4f}m P_top_y={P_top_3d[1]:.4f}m "
+              f"h={h:.4f}m {'ACCEPTED' if h > 0.01 else 'DISCARDED (degenerate)'}")
+
         if h > 0.01:  # discard degenerate estimates
             heights.append(h)
 
     if not heights:
+        print("[sizing/lidar] -> None: all height estimates were degenerate (h <= 0.01)")
         return None
     height_m = float(np.median(heights))
+
+    if _DEBUG:
+        ts = _ts()
+        dbg = {
+            "path": "lidar",
+            "mask_shape": [mw, mh], "depth_shape": [dw, dh],
+            "depth_range_m": [depth_min_m, depth_max_m],
+            "cam_img": [cam_w, cam_h],
+            "intrinsics_fxfycxcy": [fx, fy, cx, cy],
+            "rotation_angle_deg": round(math.degrees(angle), 3),
+            "samples": _dbg_samples,
+            "footprint_x_span": [round(min(xs), 4), round(max(xs), 4)],
+            "footprint_z_span": [round(min(zs), 4), round(max(zs), 4)],
+            "result": {"width_m": round(width_m, 3), "depth_m": round(depth_m_out, 3), "height_m": round(height_m, 3)},
+        }
+        json_path = os.path.join(_dbg_dir(), f"{ts}_lidar.json")
+        with open(json_path, "w") as f:
+            json.dump(dbg, f, indent=2)
+        depth_path = _save_depth_png(depth, f"{ts}_lidar_depth")
+        mask_path = _save_mask_png(mask, f"{ts}_lidar_mask")
+        composite_path = _save_composite(depth, mask, _dbg_sample_pixels, f"{ts}_lidar_composite")
+        print(f"[debug] saved: {json_path}")
+        print(f"[debug] saved: {depth_path}")
+        print(f"[debug] saved: {mask_path}")
+        print(f"[debug] saved: {composite_path}")
 
     print(f"[sizing/lidar] -> OK: {len(footprint_xz)} samples, "
           f"W={width_m:.2f}m D={depth_m_out:.2f}m H={height_m:.2f}m")
@@ -328,21 +502,28 @@ def measure_furniture_monocular(
 
     mh, mw = mask.shape
     dh, dw = depth.shape
+    valid_depth_px = int(np.count_nonzero(depth > _MIN_VALID_DEPTH_M))
     print(f"[sizing/mono] mask={mw}x{mh} depth_map={dw}x{dh} "
           f"depth_range=[{depth_min_m:.2f},{depth_max_m:.2f}]m "
-          f"valid_depth_px={int(np.count_nonzero(depth > _MIN_VALID_DEPTH_M))}/{depth.size}")
+          f"valid_depth_px={valid_depth_px}/{depth.size}")
     if mw == 0 or mh == 0 or dw == 0 or dh == 0:
         print("[sizing/mono] -> None: empty mask or depth map")
         return None
 
     intrinsics = _estimate_intrinsics(mw, mh)
     fx, fy, cx, cy = intrinsics[0], intrinsics[4], intrinsics[2], intrinsics[5]
+    print(f"[sizing/mono] assumed_hfov={_DEFAULT_HFOV_DEG}° -> "
+          f"intrinsics: fx={fx:.1f} fy={fy:.1f} cx={cx:.1f} cy={cy:.1f}")
 
     # Sample depth at mask pixels (scaled to depth map resolution)
     mask_rows, mask_cols = np.where(mask)
     if mask_rows.size == 0:
         print("[sizing/mono] -> None: mask is entirely empty (no True pixels)")
         return None
+
+    print(f"[sizing/mono] mask_pixel_count={mask_rows.size} "
+          f"col_span=[{int(mask_cols.min())},{int(mask_cols.max())}] "
+          f"row_span=[{int(mask_rows.min())},{int(mask_rows.max())}]")
 
     step = max(1, mask_rows.size // 256)
     sampled_rows = mask_rows[::step]
@@ -364,25 +545,73 @@ def measure_furniture_monocular(
 
     # Median depth of the item — more robust than mean for partially-occluded masks
     median_depth = float(np.median(valid_depths))
+    print(f"[sizing/mono] valid_samples={int(valid.sum())} "
+          f"depth_in_mask: min={valid_depths.min():.3f}m max={valid_depths.max():.3f}m "
+          f"mean={valid_depths.mean():.3f}m median={median_depth:.3f}m")
 
     # Width: angular span of the mask's column extent at median depth
     col_min = float(valid_cols.min())
     col_max = float(valid_cols.max())
     width_m = abs((col_max - col_min) / fx * median_depth)
+    print(f"[sizing/mono] width: col_span=[{col_min:.0f},{col_max:.0f}] "
+          f"pixel_width={col_max-col_min:.0f}px "
+          f"= ({col_max-col_min:.1f} / {fx:.1f}) * {median_depth:.3f}m = {width_m:.3f}m")
 
     # Height: angular span of the mask's row extent at median depth
     row_min = float(valid_rows.min())
     row_max = float(valid_rows.max())
     height_m = abs((row_max - row_min) / fy * median_depth)
-    if room_height_m is not None and room_height_m > 0:
-        height_m = min(height_m, room_height_m)
+    height_clamped = room_height_m is not None and room_height_m > 0 and height_m > room_height_m
+    if height_clamped:
+        height_m = room_height_m
+    print(f"[sizing/mono] height: row_span=[{row_min:.0f},{row_max:.0f}] "
+          f"pixel_height={row_max-row_min:.0f}px "
+          f"= ({row_max-row_min:.1f} / {fy:.1f}) * {median_depth:.3f}m = {height_m:.3f}m"
+          f"{' (clamped to room_height)' if height_clamped else ''}")
 
     # Furniture depth (near-to-far): depth range inside the mask. This is noisy
     # for monocular depth, so we use the IQR (25th–75th percentile) to suppress
     # outliers, then multiply by a small scale factor to compensate for the
     # known tendency of monocular models to under-estimate thin extents.
     p25, p75 = float(np.percentile(valid_depths, 25)), float(np.percentile(valid_depths, 75))
-    furniture_depth_m = max(abs(p75 - p25) * 1.5, 0.01)
+    iqr = abs(p75 - p25)
+    furniture_depth_m = max(iqr * 1.5, 0.01)
+    print(f"[sizing/mono] furniture_depth: depth_IQR=[{p25:.3f}m,{p75:.3f}m] "
+          f"iqr={iqr:.3f}m * 1.5 = {iqr*1.5:.3f}m -> depth={furniture_depth_m:.3f}m")
+
+    if _DEBUG:
+        ts = _ts()
+        dbg = {
+            "path": "monocular",
+            "mask_shape": [mw, mh], "depth_shape": [dw, dh],
+            "depth_range_m": [depth_min_m, depth_max_m],
+            "assumed_hfov_deg": _DEFAULT_HFOV_DEG,
+            "intrinsics_fxfycxcy": [fx, fy, cx, cy],
+            "mask_pixel_count": int(mask_rows.size),
+            "valid_sample_count": int(valid.sum()),
+            "depth_in_mask": {
+                "min": round(float(valid_depths.min()), 4),
+                "max": round(float(valid_depths.max()), 4),
+                "mean": round(float(valid_depths.mean()), 4),
+                "median": round(median_depth, 4),
+                "p25": round(p25, 4), "p75": round(p75, 4),
+            },
+            "col_span": [round(col_min, 1), round(col_max, 1)],
+            "row_span": [round(row_min, 1), round(row_max, 1)],
+            "result": {"width_m": round(width_m, 3), "depth_m": round(furniture_depth_m, 3), "height_m": round(height_m, 3)},
+        }
+        json_path = os.path.join(_dbg_dir(), f"{ts}_mono.json")
+        with open(json_path, "w") as f:
+            json.dump(dbg, f, indent=2)
+        depth_path = _save_depth_png(depth, f"{ts}_mono_depth")
+        mask_path = _save_mask_png(mask, f"{ts}_mono_mask")
+        # Sample pixels in depth-space for overlay
+        dbg_px = list(zip(du[valid].tolist(), dv[valid].tolist()))
+        composite_path = _save_composite(depth, mask, dbg_px[::max(1, len(dbg_px)//200)], f"{ts}_mono_composite")
+        print(f"[debug] saved: {json_path}")
+        print(f"[debug] saved: {depth_path}")
+        print(f"[debug] saved: {mask_path}")
+        print(f"[debug] saved: {composite_path}")
 
     print(f"[sizing/mono] -> OK: {int(valid.sum())} samples, "
           f"W={width_m:.2f}m D={furniture_depth_m:.2f}m H={height_m:.2f}m")

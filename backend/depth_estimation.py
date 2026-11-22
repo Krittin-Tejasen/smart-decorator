@@ -18,12 +18,17 @@ decode_depth_png() can consume it unchanged.
 from __future__ import annotations
 
 import base64
+import os
 import threading
+import time
 from io import BytesIO
 from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
+
+_DEBUG = os.getenv("DEBUG_SIZING", "").lower() in ("1", "true")
+_DEBUG_DIR = os.path.join(os.path.dirname(__file__), "debug_sizing")
 
 if TYPE_CHECKING:
     from transformers import Pipeline
@@ -69,8 +74,10 @@ def estimate_depth(
     infer_h = max(int(orig_h * scale) // 14 * 14, 14)
     infer_img = original.resize((infer_w, infer_h), Image.LANCZOS)
 
+    t0 = time.time()
     pipe = _get_pipeline()
     result = pipe(infer_img)
+    elapsed = time.time() - t0
     # result["predicted_depth"] is the metric depth tensor (metres).
     # result["depth"] is a normalized PIL image (0-255) for visualization only —
     # treating it as metres would give depths of 0-255 m instead of 0-10 m.
@@ -78,6 +85,10 @@ def estimate_depth(
     depth_arr: np.ndarray = (
         pt.squeeze().numpy() if hasattr(pt, "numpy") else np.asarray(pt).squeeze()
     ).astype(np.float32)
+
+    print(f"[depth_est] orig={orig_w}x{orig_h} infer={infer_w}x{infer_h} "
+          f"scale={scale:.3f} elapsed={elapsed:.2f}s "
+          f"raw_output_shape={depth_arr.shape}")
 
     # Resize back to original dimensions so masks from the full-res segmentation
     # align correctly when spatial_measurement.py scales pixel coordinates.
@@ -89,6 +100,15 @@ def estimate_depth(
     valid = depth_arr > 0.05
     depth_min_m = float(depth_arr[valid].min()) if valid.any() else 0.1
     depth_max_m = float(depth_arr[valid].max()) if valid.any() else 5.0
+
+    if valid.any():
+        vals = depth_arr[valid]
+        print(f"[depth_est] resized_to={orig_w}x{orig_h} valid_px={int(valid.sum())}/{depth_arr.size} "
+              f"depth: min={depth_min_m:.3f}m max={depth_max_m:.3f}m "
+              f"mean={float(vals.mean()):.3f}m p25={float(np.percentile(vals,25)):.3f}m "
+              f"p50={float(np.median(vals)):.3f}m p75={float(np.percentile(vals,75)):.3f}m")
+    else:
+        print("[depth_est] WARNING: no valid depth pixels after resize!")
 
     # Encode to the same greyscale PNG format as iOS LiDAR:
     # pixel = (1 - (depth - min) / range) * 255, invalid → 0
@@ -102,5 +122,21 @@ def estimate_depth(
     buf = BytesIO()
     Image.fromarray(encoded, mode="L").save(buf, format="PNG")
     b64 = base64.b64encode(buf.getvalue()).decode()
+
+    if _DEBUG:
+        os.makedirs(_DEBUG_DIR, exist_ok=True)
+        ts = f"{int(time.time() * 1000) % 100_000_000:08d}"
+        # Save raw metric depth as false-colour PNG (closer = brighter)
+        vis = np.zeros(depth_arr.shape, dtype=np.uint8)
+        if valid.any():
+            d_range = max(depth_max_m - depth_min_m, 1e-4)
+            vis[valid] = ((1.0 - (depth_arr[valid] - depth_min_m) / d_range) * 255).clip(0, 255).astype(np.uint8)
+        raw_path = os.path.join(_DEBUG_DIR, f"{ts}_depth_est_raw.png")
+        Image.fromarray(vis, mode="L").save(raw_path)
+        # Save the encoded PNG (what gets sent to spatial_measurement)
+        enc_path = os.path.join(_DEBUG_DIR, f"{ts}_depth_est_encoded.png")
+        Image.fromarray(encoded, mode="L").save(enc_path)
+        print(f"[debug] depth_est raw PNG saved: {raw_path}")
+        print(f"[debug] depth_est encoded PNG saved: {enc_path}")
 
     return b64, depth_min_m, depth_max_m

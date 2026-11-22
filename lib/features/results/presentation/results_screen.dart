@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/debug_service.dart';
 import '../../../core/services/design_repository.dart';
 import '../../../core/services/room_capture_service.dart';
 
@@ -108,11 +109,34 @@ class _ResultsScreenState extends ConsumerState<ResultsScreen> {
     ref.read(appStateProvider.notifier).clearCaptureBuffer();
   }
 
+  Future<void> _saveDebugLog() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final path = await DebugService().saveSizingLog();
+      final filename = path.split('/').last;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Saved: $filename'),
+          action: SnackBarAction(label: 'OK', onPressed: () {}),
+          duration: const Duration(seconds: 6),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Debug log save failed: $e'),
+          backgroundColor: Colors.red.shade800,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final appState = ref.watch(appStateProvider);
 
     final original = appState.uploadedImage;
+    final hasSizing = appState.segmentedFurniture.any((f) => f.dimensionsM != null);
 
     return RoomResultsView(
       afterImage: _afterFor(appState.generatedRoomImage),
@@ -120,11 +144,46 @@ class _ResultsScreenState extends ConsumerState<ResultsScreen> {
       furniture: AsyncValue.data(appState.segmentedFurniture),
       footer: appState.generatedRoomImage == null
           ? null
-          : _SaveRoomButton(
-              saving: appState.isSavingDesign,
-              saved: appState.designSaved,
-              onPressed: _save,
+          : Column(
+              children: [
+                _SaveRoomButton(
+                  saving: appState.isSavingDesign,
+                  saved: appState.designSaved,
+                  onPressed: _save,
+                ),
+                if (hasSizing) ...[
+                  const SizedBox(height: 10),
+                  _SaveDebugLogButton(onPressed: _saveDebugLog),
+                ],
+              ],
             ),
+    );
+  }
+}
+
+class _SaveDebugLogButton extends StatelessWidget {
+  final VoidCallback onPressed;
+
+  const _SaveDebugLogButton({required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppColors.muted,
+          side: BorderSide(color: AppColors.muted.withValues(alpha: 0.4)),
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+        icon: const Icon(Icons.bug_report_outlined, size: 18),
+        label: const Text(
+          'Save Debug Log',
+          style: TextStyle(fontSize: 14),
+        ),
+        onPressed: onPressed,
+      ),
     );
   }
 }
