@@ -29,6 +29,16 @@ class DebugService {
     return file.path;
   }
 
+  /// Fetches the per-item debug JSON files produced by the last run.
+  /// Returns an empty list when DEBUG_SIZING is not set on the backend.
+  /// Each entry is {"filename": "...", "content": {...}}.
+  Future<List<Map<String, dynamic>>> fetchSizingLogJson() async {
+    final response =
+        await _dio.get<Map<String, dynamic>>('/debug/sizing-log/json');
+    final files = response.data?['files'] as List? ?? [];
+    return files.cast<Map<String, dynamic>>();
+  }
+
   /// Tells the backend to delete all files in debug_sizing/ so the next
   /// run starts fresh.
   Future<int> clearSizingLog() async {

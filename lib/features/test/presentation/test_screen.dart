@@ -2,10 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/services/ai_generation_service.dart';
 import '../../../core/services/dataset_service.dart';
+import '../../../core/services/debug_service.dart';
 import '../../../shared/models/furniture_item.dart';
 import '../../../shared/models/generate_room_request.dart';
 import '../../../shared/providers/app_state_provider.dart';
@@ -26,6 +28,11 @@ class _TestScreenState extends ConsumerState<TestScreen> {
   String? _depthSource;
   String? _savedPath;
   GenerationCancelToken? _cancelToken;
+
+  // Debug log fetched from /debug/sizing-log/json after each run.
+  // null = not fetched yet, [] = fetched but empty (DEBUG_SIZING not set).
+  List<Map<String, dynamic>>? _debugLogs;
+  bool _isSavingLog = false;
 
   @override
   void dispose() {
@@ -49,7 +56,11 @@ class _TestScreenState extends ConsumerState<TestScreen> {
       _results = [];
       _savedPath = null;
       _cancelToken = token;
+      _debugLogs = null;
     });
+
+    // Clear stale debug files so logs shown after the run are fresh.
+    try { await DebugService().clearSizingLog(); } catch (_) {}
 
     try {
       final ar = appState.arCaptureState;
@@ -87,13 +98,23 @@ class _TestScreenState extends ConsumerState<TestScreen> {
         },
       );
 
+      final items = response.furnitureSegments?.items ?? [];
       setState(() {
-        _results = response.furnitureSegments?.items ?? [];
+        _results = items;
         _depthSource = response.furnitureSegments?.depthSource;
         _isRunning = false;
         _progressMessage = '';
         _cancelToken = null;
       });
+
+      // Fetch debug JSON logs produced during the run (empty when
+      // DEBUG_SIZING is not set on the backend).
+      try {
+        final logs = await DebugService().fetchSizingLogJson();
+        if (mounted) setState(() => _debugLogs = logs);
+      } catch (_) {
+        if (mounted) setState(() => _debugLogs = []);
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -103,6 +124,29 @@ class _TestScreenState extends ConsumerState<TestScreen> {
           _cancelToken = null;
         });
       }
+    }
+  }
+
+  Future<void> _saveDebugLog() async {
+    setState(() => _isSavingLog = true);
+    try {
+      final path = await DebugService().saveSizingLog();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Saved: ${path.split('/').last}'),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Save failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSavingLog = false);
     }
   }
 
@@ -291,6 +335,44 @@ class _TestScreenState extends ConsumerState<TestScreen> {
               ),
             ],
           ],
+
+          // Debug log section — shown after every run, whether or not
+          // DEBUG_SIZING is set.
+          if (_debugLogs != null) ...[
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Expanded(
+                  child: _SectionHeader(
+                    _debugLogs!.isEmpty
+                        ? 'Debug Log (not available)'
+                        : 'Debug Log (${_debugLogs!.length} items)',
+                  ),
+                ),
+                if (_debugLogs!.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: _isSavingLog ? null : _saveDebugLog,
+                    icon: _isSavingLog
+                        ? const SizedBox(
+                            width: 14, height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download_rounded, size: 16),
+                    label: const Text('Save ZIP'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (_debugLogs!.isEmpty)
+              _DebugHintCard()
+            else
+              ..._debugLogs!.asMap().entries.map(
+                (e) => _DebugLogCard(index: e.key, entry: e.value),
+              ),
+          ],
         ],
       ),
     );
@@ -455,7 +537,7 @@ class _FurnitureResultTile extends StatelessWidget {
                   width: 56,
                   height: 56,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const Icon(Icons.chair),
+                  errorBuilder: (_, _, _) => const Icon(Icons.chair),
                 ),
               )
             : const Icon(Icons.chair),
@@ -473,6 +555,267 @@ class _FurnitureResultTile extends StatelessWidget {
             ? const Icon(Icons.straighten_rounded, size: 18)
             : const Icon(Icons.help_outline_rounded, size: 18),
       ),
+    );
+  }
+}
+
+// ── Debug log widgets ────────────────────────────────────────────────────────
+
+class _DebugHintCard extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.info_outline_rounded,
+                size: 18, color: Theme.of(context).colorScheme.secondary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'No debug data for this run.\n'
+                'Add DEBUG_SIZING=true to backend/.env and restart the server.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One card per debug JSON file (= one furniture item's sizing calculation).
+class _DebugLogCard extends StatelessWidget {
+  final int index;
+  final Map<String, dynamic> entry;
+
+  const _DebugLogCard({required this.index, required this.entry});
+
+  @override
+  Widget build(BuildContext context) {
+    final filename = entry['filename'] as String? ?? '';
+    final content = entry['content'] as Map<String, dynamic>? ?? {};
+    final path = content['path'] as String? ?? '?';
+    final result = content['result'] as Map<String, dynamic>?;
+    final isLidar = path == 'lidar';
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        leading: CircleAvatar(
+          radius: 14,
+          backgroundColor: isLidar
+              ? Colors.blue.shade100
+              : Colors.orange.shade100,
+          child: Text(
+            '${index + 1}',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              color: isLidar ? Colors.blue.shade800 : Colors.orange.shade800,
+            ),
+          ),
+        ),
+        title: Text(
+          'Item ${index + 1} · $path path',
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+        subtitle: result != null
+            ? Text(
+                'W ${_fmt(result['width_m'])}  '
+                'D ${_fmt(result['depth_m'])}  '
+                'H ${_fmt(result['height_m'])}',
+                style: const TextStyle(fontSize: 12),
+              )
+            : const Text('No result', style: TextStyle(fontSize: 12)),
+        children: [
+          _KeyValuesSection(content: content, isLidar: isLidar),
+          const SizedBox(height: 10),
+          _RawJsonSection(filename: filename, content: content),
+        ],
+      ),
+    );
+  }
+
+  String _fmt(dynamic v) {
+    if (v is num) return '${v.toStringAsFixed(3)} m';
+    return '—';
+  }
+}
+
+/// The most useful intermediate values, laid out for quick scanning.
+class _KeyValuesSection extends StatelessWidget {
+  final Map<String, dynamic> content;
+  final bool isLidar;
+
+  const _KeyValuesSection({required this.content, required this.isLidar});
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <_KV>[];
+
+    final maskShape = content['mask_shape'] as List?;
+    final depthShape = content['depth_shape'] as List?;
+    final depthRange = content['depth_range_m'] as List?;
+
+    if (maskShape != null) rows.add(_KV('Mask size', '${maskShape[0]}×${maskShape[1]} px'));
+    if (depthShape != null) rows.add(_KV('Depth map size', '${depthShape[0]}×${depthShape[1]} px'));
+    if (depthRange != null) {
+      rows.add(_KV('Depth range', '${_n(depthRange[0])} – ${_n(depthRange[1])} m'));
+    }
+
+    if (isLidar) {
+      final intr = content['intrinsics_fxfycxcy'] as List?;
+      final camImg = content['cam_img'] as List?;
+      final angle = content['rotation_angle_deg'];
+      final xSpan = content['footprint_x_span'] as List?;
+      final zSpan = content['footprint_z_span'] as List?;
+      final samples = content['samples'] as List?;
+
+      if (camImg != null) rows.add(_KV('Camera image (from cx×2, cy×2)', '${_n(camImg[0])}×${_n(camImg[1])} px'));
+      if (intr != null) rows.add(_KV('fx · fy · cx · cy', '${_n(intr[0])} · ${_n(intr[1])} · ${_n(intr[2])} · ${_n(intr[3])}'));
+      if (angle != null) rows.add(_KV('Room rotation angle', '${_n(angle)}°'));
+      if (samples != null) rows.add(_KV('Valid floor samples', '${samples.length}'));
+      if (xSpan != null) rows.add(_KV('Footprint X span → width', '${_n(xSpan[0])} to ${_n(xSpan[1])} m'));
+      if (zSpan != null) rows.add(_KV('Footprint Z span → depth', '${_n(zSpan[0])} to ${_n(zSpan[1])} m'));
+    } else {
+      final hfov = content['assumed_hfov_deg'];
+      final intr = content['intrinsics_fxfycxcy'] as List?;
+      final depthInMask = content['depth_in_mask'] as Map?;
+      final colSpan = content['col_span'] as List?;
+      final rowSpan = content['row_span'] as List?;
+      final validCount = content['valid_sample_count'];
+      final totalCount = content['mask_pixel_count'];
+
+      if (hfov != null) rows.add(_KV('Assumed HFOV', '${_n(hfov)}°'));
+      if (intr != null) rows.add(_KV('fx · fy · cx · cy', '${_n(intr[0])} · ${_n(intr[1])} · ${_n(intr[2])} · ${_n(intr[3])}'));
+      if (validCount != null && totalCount != null) rows.add(_KV('Valid samples / mask px', '$validCount / $totalCount'));
+      if (depthInMask != null) {
+        rows.add(_KV('Depth in mask (min/med/max)', '${_n(depthInMask['min'])} / ${_n(depthInMask['median'])} / ${_n(depthInMask['max'])} m'));
+        rows.add(_KV('Depth IQR (p25–p75)', '${_n(depthInMask['p25'])} – ${_n(depthInMask['p75'])} m'));
+      }
+      if (colSpan != null) rows.add(_KV('Column span → width', '${_n(colSpan[0])} – ${_n(colSpan[1])} px'));
+      if (rowSpan != null) rows.add(_KV('Row span → height', '${_n(rowSpan[0])} – ${_n(rowSpan[1])} px'));
+    }
+
+    return Column(
+      children: rows.map((kv) => _KVRow(kv: kv)).toList(),
+    );
+  }
+
+  String _n(dynamic v) {
+    if (v is double) return v.toStringAsFixed(v.abs() < 10 ? 3 : 1);
+    if (v is num) return v.toString();
+    return '$v';
+  }
+}
+
+class _KV {
+  final String key;
+  final String value;
+  const _KV(this.key, this.value);
+}
+
+class _KVRow extends StatelessWidget {
+  final _KV kv;
+  const _KVRow({required this.kv});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            flex: 5,
+            child: Text(
+              kv.key,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 4,
+            child: Text(
+              kv.value,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.w600,
+                  ),
+              textAlign: TextAlign.right,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Full JSON in a monospace scrollable box with a copy button.
+class _RawJsonSection extends StatelessWidget {
+  final String filename;
+  final Map<String, dynamic> content;
+
+  const _RawJsonSection({required this.filename, required this.content});
+
+  @override
+  Widget build(BuildContext context) {
+    final encoder = const JsonEncoder.withIndent('  ');
+    final text = encoder.convert(content);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                filename,
+                style: Theme.of(context).textTheme.labelSmall,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.copy_rounded, size: 16),
+              tooltip: 'Copy JSON',
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: text));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Copied to clipboard'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SelectableText(
+              text,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

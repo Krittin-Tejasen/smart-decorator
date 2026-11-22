@@ -1,15 +1,17 @@
 """
 debug.py
 ─────────
-GET /debug/sizing-log
-  Downloads all files currently in backend/debug_sizing/ as a zip archive.
-  Returns an empty zip with a README when no files exist yet.
+GET  /debug/sizing-log       — download all files in debug_sizing/ as a zip
+GET  /debug/sizing-log/json  — return only the .json files as a JSON array
+DELETE /debug/sizing-log     — delete all files so the next run starts fresh
 
-  Useful when DEBUG_SIZING=true is set in backend/.env — the Flutter app
-  calls this endpoint and saves the zip to the device's Documents folder.
+Useful when DEBUG_SIZING=true is set in backend/.env.  The Flutter test
+screen calls the JSON endpoint after each run to show intermediate values
+inline, and calls the zip endpoint when the user taps "Save Debug Log".
 """
 
 import io
+import json as _json
 import zipfile
 from pathlib import Path
 
@@ -45,6 +47,31 @@ def download_sizing_log():
         media_type="application/zip",
         headers={"Content-Disposition": "attachment; filename=sizing_debug.zip"},
     )
+
+
+@router.get("/debug/sizing-log/json")
+def get_sizing_log_json():
+    """Return all .json files from debug_sizing/ as a list, newest first.
+
+    Each entry is {"filename": "...", "content": {...}}.  Returns an empty
+    list when DEBUG_SIZING is not set or no run has been made yet.
+    """
+    if not _DEBUG_DIR.exists():
+        return {"files": []}
+
+    files = sorted(
+        _DEBUG_DIR.glob("*.json"),
+        key=lambda f: f.stat().st_mtime,
+    )
+
+    result = []
+    for f in files:
+        try:
+            result.append({"filename": f.name, "content": _json.loads(f.read_text())})
+        except Exception:
+            pass
+
+    return {"files": result}
 
 
 @router.delete("/debug/sizing-log")
