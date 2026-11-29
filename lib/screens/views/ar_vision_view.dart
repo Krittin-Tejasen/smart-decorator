@@ -254,7 +254,7 @@ class _CornerOverlayPainter extends CustomPainter {
     }
 
     // Draw corner dots with number labels
-    final labelStyle = const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold);
+    const labelStyle = TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold);
     for (int i = 0; i < pts.length; i++) {
       canvas.drawCircle(pts[i], 10, dotFill);
       canvas.drawCircle(pts[i], 10, dotStroke);
