@@ -419,6 +419,17 @@ def measure_furniture(
         return None
     height_m = float(np.median(heights))
 
+    # Sanity check: discard measurements that are physically implausible for
+    # furniture. Near-zero values indicate the mask captured a flat surface
+    # (table edge, floor strip) rather than a 3-D object.
+    _MIN_HEIGHT = 0.15  # 15 cm — no piece of furniture is shorter than this
+    _MIN_DIM = 0.05     # 5 cm for width/depth (narrow items like a shelf are OK)
+    if height_m < _MIN_HEIGHT or width_m < _MIN_DIM or depth_m_out < _MIN_DIM:
+        print(f"[sizing/lidar] -> None: degenerate result "
+              f"W={width_m:.3f}m D={depth_m_out:.3f}m H={height_m:.3f}m "
+              f"(H<{_MIN_HEIGHT}m or W/D<{_MIN_DIM}m — likely mis-segmented mask)")
+        return None
+
     if _DEBUG:
         ts = _ts()
         dbg = {
