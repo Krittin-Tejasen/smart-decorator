@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:file_picker/file_picker.dart';
 
+import '../../../core/models/ar_capture_state.dart';
 import '../../../core/services/ai_generation_service.dart';
 import '../../../core/services/dataset_service.dart';
 import '../../../core/services/debug_service.dart';
@@ -33,6 +35,90 @@ class _TestScreenState extends ConsumerState<TestScreen> {
   // null = not fetched yet, [] = fetched but empty (DEBUG_SIZING not set).
   List<Map<String, dynamic>>? _debugLogs;
   bool _isSavingLog = false;
+
+  // ── Saved session loader ────────────────────────────────────────────────
+  List<File> _savedSessions = [];
+  bool _loadingSessions = false;
+  String? _loadedSessionName;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshSessions();
+  }
+
+  Future<void> _refreshSessions() async {
+    setState(() => _loadingSessions = true);
+    final files = await DatasetService.listSessions();
+    if (mounted) setState(() { _savedSessions = files; _loadingSessions = false; });
+  }
+
+  Future<void> _loadSession(File jsonFile) async {
+    final raw = await jsonFile.readAsString();
+    final data = jsonDecode(raw) as Map<String, dynamic>;
+
+    final scanMap = data['scan'] as Map<String, dynamic>?;
+    final arMap   = data['ar_capture'] as Map<String, dynamic>?;
+
+    if (scanMap == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Invalid session file: missing "scan" key')),
+        );
+      }
+      return;
+    }
+
+    // Normalise both camelCase (scan_only saves) and snake_case (full dataset saves)
+    final floorPlan = scanMap['floorPlanPoints'] ?? scanMap['floor_plan_points'];
+    final height    = scanMap['heightMeters']    ?? scanMap['height_m'];
+
+    final spatialData = <String, dynamic>{
+      'captureMode':     scanMap['captureMode'] ?? 'standard',
+      'floorPlanPoints': floorPlan,
+      'heightMeters':    height,
+      'ceilingY':        scanMap['ceilingY'],
+      'floorY':          scanMap['floorY'],
+      'cornerCount':     scanMap['cornerCount'] ?? scanMap['corner_count'],
+      'hasDepthMap':     scanMap['hasDepthMap'] ?? false,
+      'hasMeshAnchors':  scanMap['hasMeshAnchors'] ?? false,
+      'meshAnchors':     scanMap['meshAnchors'],
+    };
+
+    final notifier = ref.read(appStateProvider.notifier)
+      ..setScanSpatialData(spatialData)
+      ..setScanCompleted();
+
+    if (arMap != null) {
+      final arCapture = ARCaptureState.fromMap(arMap);
+      notifier.setARCaptureState(arCapture);
+
+      final photoFile = File(arCapture.imagePath);
+      if (await photoFile.exists()) {
+        notifier.setUploadedImage(photoFile);
+      }
+    }
+
+    if (mounted) {
+      setState(() => _loadedSessionName = jsonFile.path.split('/').last);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Loaded: ${jsonFile.path.split('/').last}')),
+      );
+    }
+  }
+
+  Future<void> _pickPhoto() async {
+    // FileType.custom opens the Files app on iOS instead of the photo library.
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp'],
+      allowMultiple: false,
+    );
+    final path = result?.files.single.path;
+    if (path != null) {
+      ref.read(appStateProvider.notifier).setUploadedImage(File(path));
+    }
+  }
 
   @override
   void dispose() {
@@ -249,6 +335,99 @@ class _TestScreenState extends ConsumerState<TestScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          // ── Load a past session ──────────────────────────────────────────
+          Row(
+            children: [
+              Expanded(child: _SectionHeader('Load Saved Session')),
+              IconButton(
+                tooltip: 'Refresh list',
+                icon: const Icon(Icons.refresh_rounded, size: 20),
+                onPressed: _loadingSessions ? null : _refreshSessions,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (_loadingSessions)
+            const Center(child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ))
+          else if (_savedSessions.isEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text(
+                  'No saved sessions yet.\n'
+                  'Complete a scan and tap "Save Scan Data" on this screen first.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            )
+          else
+            ...  _savedSessions.map((f) {
+              final name = f.path.split('/').last;
+              final isLoaded = _loadedSessionName == name;
+              final tsStr = name.replaceFirst('scan_', '').replaceFirst('.json', '');
+              final ts = int.tryParse(tsStr);
+              final label = ts != null
+                  ? DateTime.fromMillisecondsSinceEpoch(ts).toLocal().toString().substring(0, 16)
+                  : name;
+              return Card(
+                color: isLoaded
+                    ? Theme.of(context).colorScheme.primaryContainer
+                    : null,
+                margin: const EdgeInsets.only(bottom: 6),
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(
+                    isLoaded ? Icons.check_circle_rounded : Icons.folder_outlined,
+                    color: isLoaded
+                        ? Theme.of(context).colorScheme.primary
+                        : null,
+                  ),
+                  title: Text(label, style: const TextStyle(fontSize: 13)),
+                  subtitle: isLoaded
+                      ? const Text('Loaded', style: TextStyle(fontSize: 11))
+                      : null,
+                  trailing: isLoaded
+                      ? null
+                      : const Icon(Icons.download_rounded, size: 18),
+                  onTap: isLoaded ? null : () => _loadSession(f),
+                ),
+              );
+            }),
+
+          // Photo picker — always shown once a session is loaded
+          if (_loadedSessionName != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _pickPhoto,
+              icon: Icon(image == null
+                  ? Icons.add_photo_alternate_outlined
+                  : Icons.swap_horiz_rounded),
+              label: Text(image == null ? 'Pick Room Photo' : 'Change Photo'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(44),
+              ),
+            ),
+            if (image == null) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Photo not found at saved path — pick the room photo from Files.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+          ],
+
+          const SizedBox(height: 20),
+          const Divider(),
+          const SizedBox(height: 8),
+          // ── Step 1 — Source data ─────────────────────────────────────────
           _SectionHeader('Step 1 — Source data'),
           const SizedBox(height: 8),
           _ScanSummaryCard(image: image, scan: scan, hasScan: hasScan),

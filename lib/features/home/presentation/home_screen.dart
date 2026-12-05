@@ -319,13 +319,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     const SizedBox(width: 10),
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
-                      child: AiModelPicker(
-                        selected: appState.selectedAiModel,
-                        onSelected: (model) {
-                          ref
-                              .read(appStateProvider.notifier)
-                              .selectAiModel(model);
-                        },
+                      child: Row(
+                        children: [
+                          AiModelPicker(
+                            selected: appState.selectedAiModel,
+                            onSelected: (model) {
+                              ref
+                                  .read(appStateProvider.notifier)
+                                  .selectAiModel(model);
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            tooltip: 'Size Extraction Test',
+                            icon: const Icon(Icons.science_outlined),
+                            onPressed: () => context.push('/test'),
+                          ),
+                        ],
                       ),
                     ),
                   ],
