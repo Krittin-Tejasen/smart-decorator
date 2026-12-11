@@ -913,6 +913,7 @@ async def run_generate_room(
                         intrinsics=intrinsics,
                         extrinsics=extrinsics,
                         floor_plan_points=plan_points,
+                        label=item.label,
                     )
                     if dims is not None:
                         item.dimensions_m = FurnitureDimensions(**dims)
@@ -943,6 +944,7 @@ async def run_generate_room(
                         depth_max_m=est_max_m,
                         floor_plan_points=plan_points,
                         room_height_m=room_height_m,
+                        label=item.label,
                     )
                     if dims is not None:
                         item.dimensions_m = FurnitureDimensions(**dims)

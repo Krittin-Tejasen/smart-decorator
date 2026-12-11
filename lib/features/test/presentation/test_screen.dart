@@ -778,6 +778,7 @@ class _DebugLogCard extends StatelessWidget {
     final filename = entry['filename'] as String? ?? '';
     final content = entry['content'] as Map<String, dynamic>? ?? {};
     final path = content['path'] as String? ?? '?';
+    final label = content['label'] as String? ?? '';
     final result = content['result'] as Map<String, dynamic>?;
     final isLidar = path == 'lidar';
 
@@ -801,17 +802,18 @@ class _DebugLogCard extends StatelessWidget {
           ),
         ),
         title: Text(
-          'Item ${index + 1} · $path path',
+          label.isNotEmpty
+              ? '${index + 1}. $label'
+              : 'Item ${index + 1}',
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
-        subtitle: result != null
-            ? Text(
-                'W ${_fmt(result['width_m'])}  '
-                'D ${_fmt(result['depth_m'])}  '
-                'H ${_fmt(result['height_m'])}',
-                style: const TextStyle(fontSize: 12),
-              )
-            : const Text('No result', style: TextStyle(fontSize: 12)),
+        subtitle: Text(
+          '$path path'
+          '${result != null
+              ? '  ·  W ${_fmt(result['width_m'])}  D ${_fmt(result['depth_m'])}  H ${_fmt(result['height_m'])}'
+              : '  ·  No result'}',
+          style: const TextStyle(fontSize: 12),
+        ),
         children: [
           _KeyValuesSection(content: content, isLidar: isLidar),
           const SizedBox(height: 10),

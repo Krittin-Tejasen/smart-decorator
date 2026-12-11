@@ -248,6 +248,7 @@ def measure_furniture(
     intrinsics: list[float],
     extrinsics: list[float],
     floor_plan_points: list[dict[str, Any]],
+    label: str = "",
 ) -> dict[str, float] | None:
     """Returns {"width_m", "depth_m", "height_m"}, or None if there wasn't
     enough valid depth under this item's footprint to trust a result."""
@@ -257,7 +258,7 @@ def measure_furniture(
     mh, mw = mask.shape
     dh, dw = depth.shape
     valid_depth_px = int(np.count_nonzero(depth > _MIN_VALID_DEPTH_M))
-    print(f"[sizing/lidar] mask={mw}x{mh} depth_map={dw}x{dh} "
+    print(f"[sizing/lidar] label={label!r} mask={mw}x{mh} depth_map={dw}x{dh} "
           f"depth_range=[{depth_min_m:.2f},{depth_max_m:.2f}]m "
           f"valid_depth_px={valid_depth_px}/{depth.size}")
     if mw == 0 or mh == 0 or dw == 0 or dh == 0:
@@ -434,6 +435,7 @@ def measure_furniture(
         ts = _ts()
         dbg = {
             "path": "lidar",
+            "label": label,
             "mask_shape": [mw, mh], "depth_shape": [dw, dh],
             "depth_range_m": [depth_min_m, depth_max_m],
             "cam_img": [cam_w, cam_h],
@@ -491,6 +493,7 @@ def measure_furniture_monocular(
     depth_max_m: float,
     floor_plan_points: list[dict[str, Any]],
     room_height_m: float | None = None,
+    label: str = "",
 ) -> dict[str, float] | None:
     """Estimate furniture dimensions from a monocular metric depth map.
 
@@ -594,6 +597,7 @@ def measure_furniture_monocular(
         ts = _ts()
         dbg = {
             "path": "monocular",
+            "label": label,
             "mask_shape": [mw, mh], "depth_shape": [dw, dh],
             "depth_range_m": [depth_min_m, depth_max_m],
             "assumed_hfov_deg": _DEFAULT_HFOV_DEG,
