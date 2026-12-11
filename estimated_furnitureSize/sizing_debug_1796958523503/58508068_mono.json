@@ -1,0 +1,45 @@
+{
+  "path": "monocular",
+  "mask_shape": [
+    1920,
+    1440
+  ],
+  "depth_shape": [
+    1920,
+    1440
+  ],
+  "depth_range_m": [
+    2.7004120349884033,
+    10.390357971191406
+  ],
+  "assumed_hfov_deg": 68.0,
+  "intrinsics_fxfycxcy": [
+    1423.2585297722303,
+    1423.2585297722303,
+    960.0,
+    720.0
+  ],
+  "mask_pixel_count": 4042,
+  "valid_sample_count": 270,
+  "depth_in_mask": {
+    "min": 4.2384,
+    "max": 6.7716,
+    "mean": 5.3798,
+    "median": 5.3844,
+    "p25": 5.1205,
+    "p75": 5.5955
+  },
+  "col_span": [
+    1012.0,
+    1063.0
+  ],
+  "row_span": [
+    828.0,
+    946.0
+  ],
+  "result": {
+    "width_m": 0.193,
+    "depth_m": 0.712,
+    "height_m": 0.446
+  }
+}

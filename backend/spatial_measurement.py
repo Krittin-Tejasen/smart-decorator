@@ -44,6 +44,7 @@ import base64
 import json
 import math
 import os
+import re
 import time
 from io import BytesIO
 from typing import Any
@@ -446,12 +447,13 @@ def measure_furniture(
             "footprint_z_span": [round(min(zs), 4), round(max(zs), 4)],
             "result": {"width_m": round(width_m, 3), "depth_m": round(depth_m_out, 3), "height_m": round(height_m, 3)},
         }
-        json_path = os.path.join(_dbg_dir(), f"{ts}_lidar.json")
+        safe = re.sub(r"[^\w]+", "_", label).strip("_") or "item"
+        json_path = os.path.join(_dbg_dir(), f"{ts}_{safe}_lidar.json")
         with open(json_path, "w") as f:
             json.dump(dbg, f, indent=2)
-        depth_path = _save_depth_png(depth, f"{ts}_lidar_depth")
-        mask_path = _save_mask_png(mask, f"{ts}_lidar_mask")
-        composite_path = _save_composite(depth, mask, _dbg_sample_pixels, f"{ts}_lidar_composite")
+        depth_path = _save_depth_png(depth, f"{ts}_{safe}_lidar_depth")
+        mask_path = _save_mask_png(mask, f"{ts}_{safe}_lidar_mask")
+        composite_path = _save_composite(depth, mask, _dbg_sample_pixels, f"{ts}_{safe}_lidar_composite")
         print(f"[debug] saved: {json_path}")
         print(f"[debug] saved: {depth_path}")
         print(f"[debug] saved: {mask_path}")
@@ -615,14 +617,15 @@ def measure_furniture_monocular(
             "row_span": [round(row_min, 1), round(row_max, 1)],
             "result": {"width_m": round(width_m, 3), "depth_m": round(furniture_depth_m, 3), "height_m": round(height_m, 3)},
         }
-        json_path = os.path.join(_dbg_dir(), f"{ts}_mono.json")
+        safe = re.sub(r"[^\w]+", "_", label).strip("_") or "item"
+        json_path = os.path.join(_dbg_dir(), f"{ts}_{safe}_mono.json")
         with open(json_path, "w") as f:
             json.dump(dbg, f, indent=2)
-        depth_path = _save_depth_png(depth, f"{ts}_mono_depth")
-        mask_path = _save_mask_png(mask, f"{ts}_mono_mask")
+        depth_path = _save_depth_png(depth, f"{ts}_{safe}_mono_depth")
+        mask_path = _save_mask_png(mask, f"{ts}_{safe}_mono_mask")
         # Sample pixels in depth-space for overlay
         dbg_px = list(zip(du[valid].tolist(), dv[valid].tolist()))
-        composite_path = _save_composite(depth, mask, dbg_px[::max(1, len(dbg_px)//200)], f"{ts}_mono_composite")
+        composite_path = _save_composite(depth, mask, dbg_px[::max(1, len(dbg_px)//200)], f"{ts}_{safe}_mono_composite")
         print(f"[debug] saved: {json_path}")
         print(f"[debug] saved: {depth_path}")
         print(f"[debug] saved: {mask_path}")
