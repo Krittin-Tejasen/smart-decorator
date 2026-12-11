@@ -1,0 +1,46 @@
+{
+  "path": "monocular",
+  "label": "chair",
+  "mask_shape": [
+    1920,
+    1440
+  ],
+  "depth_shape": [
+    1920,
+    1440
+  ],
+  "depth_range_m": [
+    2.242593288421631,
+    9.7628812789917
+  ],
+  "assumed_hfov_deg": 68.0,
+  "intrinsics_fxfycxcy": [
+    1423.2585297722303,
+    1423.2585297722303,
+    960.0,
+    720.0
+  ],
+  "mask_pixel_count": 54782,
+  "valid_sample_count": 258,
+  "depth_in_mask": {
+    "min": 3.5107,
+    "max": 6.3714,
+    "mean": 3.974,
+    "median": 3.8056,
+    "p25": 3.6877,
+    "p75": 4.1005
+  },
+  "col_span": [
+    380.0,
+    708.0
+  ],
+  "row_span": [
+    657.0,
+    1020.0
+  ],
+  "result": {
+    "width_m": 0.877,
+    "depth_m": 0.619,
+    "height_m": 0.971
+  }
+}
