@@ -174,6 +174,13 @@ class ARCameraNativeView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
     }
 
     // MARK: - AR photo capture (image + extrinsics + intrinsics)
+    //
+    // The raw ARKit pixel buffer is always in landscape orientation.
+    // We rotate it to match the device's physical orientation and then
+    // crop to the ARSCNView viewport so the saved JPEG exactly matches
+    // what the user saw on screen.  Original landscape intrinsics are
+    // returned together with rotation/crop metadata so the backend can
+    // reverse-map portrait pixels to the landscape depth map.
 
     private func handleCapturePhoto(result: @escaping FlutterResult) {
         guard let frame = arView.session.currentFrame else {
@@ -182,20 +189,73 @@ class ARCameraNativeView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
         }
 
         let pixelBuffer = frame.capturedImage
+        let sensorW = CVPixelBufferGetWidth(pixelBuffer)
+        let sensorH = CVPixelBufferGetHeight(pixelBuffer)
+
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let context = CIContext(options: nil)
-        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {
-            result(FlutterError(code: "CONVERSION_FAILED", message: "Cannot convert pixel buffer to CGImage", details: nil))
+        let ciContext = CIContext(options: nil)
+        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else {
+            result(FlutterError(code: "CONVERSION_FAILED",
+                                message: "Cannot convert pixel buffer to CGImage", details: nil))
             return
         }
-        let uiImage = UIImage(cgImage: cgImage)
-        guard let jpegData = uiImage.jpegData(compressionQuality: 0.85) else {
+
+        // ── 1. Rotate to device orientation ──────────────────────────────
+        let deviceOrientation = UIDevice.current.orientation
+        let imageOrientation: UIImage.Orientation
+        switch deviceOrientation {
+        case .landscapeLeft:      imageOrientation = .up
+        case .landscapeRight:     imageOrientation = .down
+        case .portraitUpsideDown: imageOrientation = .left
+        default:                  imageOrientation = .right   // portrait
+        }
+
+        // Bake the orientation into the actual pixels.
+        let raw = UIImage(cgImage: cgImage, scale: 1.0, orientation: imageOrientation)
+        let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1.0
+        let rotated = UIGraphicsImageRenderer(size: raw.size, format: fmt).image { _ in
+            raw.draw(at: .zero)
+        }
+
+        // ── 2. Crop to viewport aspect ratio ──────────────────────────────
+        let viewW = arView.bounds.width
+        let viewH = arView.bounds.height
+        let rotW  = rotated.size.width
+        let rotH  = rotated.size.height
+
+        var cropOriginX = 0.0, cropOriginY = 0.0
+        var cropW = rotW, cropH = rotH
+
+        if viewW > 0 && viewH > 0 && rotW > 0 && rotH > 0 {
+            let viewAspect = viewW / viewH
+            let imgAspect  = rotW / rotH
+            if imgAspect > viewAspect + 0.01 {
+                // Image wider than viewport → trim left and right equally
+                cropW = rotH * viewAspect
+                cropOriginX = (rotW - cropW) / 2
+            } else if imgAspect < viewAspect - 0.01 {
+                // Image taller than viewport → trim top and bottom equally
+                cropH = rotW / viewAspect
+                cropOriginY = (rotH - cropH) / 2
+            }
+        }
+
+        let cropRect = CGRect(x: cropOriginX, y: cropOriginY,
+                              width: cropW,   height: cropH)
+        let finalImage: UIImage
+        if let cgCropped = rotated.cgImage?.cropping(to: cropRect) {
+            finalImage = UIImage(cgImage: cgCropped)
+        } else {
+            finalImage = rotated
+        }
+
+        guard let jpegData = finalImage.jpegData(compressionQuality: 0.85) else {
             result(FlutterError(code: "JPEG_FAILED", message: "Cannot encode JPEG", details: nil))
             return
         }
 
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let ts = Int(Date().timeIntervalSince1970 * 1000)
+        let ts   = Int(Date().timeIntervalSince1970 * 1000)
         let fileURL = docs.appendingPathComponent("ar_photo_\(ts).jpg")
         do {
             try jpegData.write(to: fileURL)
@@ -204,7 +264,9 @@ class ARCameraNativeView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
             return
         }
 
-        // Camera-to-world transform (column-major 4×4)
+        // ── 3. Build result payload ───────────────────────────────────────
+
+        // Camera-to-world transform (column-major 4×4) — unchanged
         let T = frame.camera.transform
         let ext: [Double] = [
             Double(T.columns.0.x), Double(T.columns.0.y), Double(T.columns.0.z), Double(T.columns.0.w),
@@ -213,8 +275,9 @@ class ARCameraNativeView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
             Double(T.columns.3.x), Double(T.columns.3.y), Double(T.columns.3.z), Double(T.columns.3.w),
         ]
 
-        // Camera intrinsics (row-major 3×3): [fx,0,cx, 0,fy,cy, 0,0,1]
-        // ARKit stores K column-major: cols.0=(fx,0,0), cols.1=(0,fy,0), cols.2=(cx,cy,1)
+        // Original landscape intrinsics (row-major 3×3).
+        // Backend uses imageRotationDegrees + viewportCropRect to reverse-map
+        // portrait pixels to landscape sensor space before applying these.
         let K = frame.camera.intrinsics
         let intr: [Double] = [
             Double(K.columns.0.x), Double(K.columns.1.x), Double(K.columns.2.x),
@@ -222,28 +285,40 @@ class ARCameraNativeView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
             Double(K.columns.0.z), Double(K.columns.1.z), Double(K.columns.2.z),
         ]
 
-        let imgW = CVPixelBufferGetWidth(pixelBuffer)
-        let imgH = CVPixelBufferGetHeight(pixelBuffer)
+        let rotationDeg: Int
+        switch imageOrientation {
+        case .right: rotationDeg = 90
+        case .down:  rotationDeg = 180
+        case .left:  rotationDeg = 270
+        default:     rotationDeg = 0
+        }
+
+        let cropMeta: [String: Double] = [
+            "x": cropOriginX, "y": cropOriginY,
+            "w": Double(finalImage.size.width),
+            "h": Double(finalImage.size.height),
+        ]
 
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
-        // Reuse RoomCaptureState's depth extraction so the photo and depth map
-        // come from this exact ARFrame — needed for furniture-size unprojection
-        // to be geometrically valid. nil on non-LiDAR devices.
         let roomState = RoomCaptureState(frame: frame)
 
         result([
-            "imagePath":  fileURL.path,
-            "extrinsics": ext,
-            "intrinsics": intr,
-            "imageWidth":  imgW,
-            "imageHeight": imgH,
-            "platform":   "ios",
-            "capturedAt": iso.string(from: Date()),
-            "depthMapPng":    roomState.depthMapPng as Any,
-            "depthMinMeters": roomState.depthMinMeters as Any,
-            "depthMaxMeters": roomState.depthMaxMeters as Any,
+            "imagePath":            fileURL.path,
+            "extrinsics":           ext,
+            "intrinsics":           intr,
+            "imageWidth":           Int(finalImage.size.width),
+            "imageHeight":          Int(finalImage.size.height),
+            "imageRotationDegrees": rotationDeg,
+            "sensorWidth":          sensorW,
+            "sensorHeight":         sensorH,
+            "viewportCropRect":     cropMeta,
+            "platform":             "ios",
+            "capturedAt":           iso.string(from: Date()),
+            "depthMapPng":          roomState.depthMapPng    as Any,
+            "depthMinMeters":       roomState.depthMinMeters as Any,
+            "depthMaxMeters":       roomState.depthMaxMeters as Any,
         ] as [String: Any])
     }
 
