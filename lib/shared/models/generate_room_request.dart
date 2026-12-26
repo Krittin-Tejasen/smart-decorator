@@ -36,6 +36,12 @@ class GenerateRoomRequest {
   /// Used by the size-extraction test screen.
   final bool directSegment;
 
+  /// RoomPlan-detected objects from the scan session.  Each entry has the
+  /// keys that RoomPlanScanner serialises: label, cx, cy, cz, hw, hh, hd, yaw.
+  /// When present the backend tries a direct label-match first; it falls back
+  /// to the LiDAR depth-map math for items that have no matching object.
+  final List<Map<String, dynamic>>? roomPlanObjects;
+
   GenerateRoomRequest({
     required this.roomType,
     required this.style,
@@ -50,6 +56,7 @@ class GenerateRoomRequest {
     this.floorPlanPoints,
     this.roomHeightMeters,
     this.directSegment = false,
+    this.roomPlanObjects,
   });
 
   /// True when there's enough spatial data to ask the backend for furniture
@@ -83,6 +90,7 @@ class GenerateRoomRequest {
       if (floorPlanPoints != null) 'floor_plan_points': floorPlanPoints,
       if (roomHeightMeters != null) 'room_height_m': roomHeightMeters,
       if (directSegment) 'direct_segment': 'true',
+      if (roomPlanObjects != null) 'room_plan_objects': roomPlanObjects,
     };
   }
 }

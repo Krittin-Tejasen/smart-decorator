@@ -354,21 +354,51 @@ def measure_furniture(
               f"{len(cols_with_mask[::step])} columns checked")
         return None
 
-    xs = [p[0] for p in footprint_xz]
-    zs = [p[1] for p in footprint_xz]
-    width_m = abs(max(xs) - min(xs))
-    depth_m_out = abs(max(zs) - min(zs))
-    print(f"[sizing/lidar] footprint: x_span=[{min(xs):.3f},{max(xs):.3f}] -> width={width_m:.3f}m  "
-          f"z_span=[{min(zs):.3f},{max(zs):.3f}] -> depth={depth_m_out:.3f}m")
+    # Project footprint onto camera-relative axes so that:
+    #   width  = horizontal span across the image (perpendicular to camera forward)
+    #   depth  = span into the scene (along camera forward)
+    # This fixes the W/D swap that occurs when the room rotation aligns the
+    # floor-plan's longest wall to the X axis regardless of where the camera
+    # is pointing — if the camera faces along the room's long axis, raw X-span
+    # ends up measuring the room depth instead of the furniture width.
+    m_ext = np.array(extrinsics, dtype=np.float64).reshape(4, 4, order="F")
+    # ARKit: camera looks toward -Z in camera space → forward in world = -m[:3,2]
+    cam_fwd_rx, cam_fwd_rz = _rotate_xz(
+        float(-m_ext[0, 2]), float(-m_ext[2, 2]), angle
+    )
+    fwd_norm = math.hypot(cam_fwd_rx, cam_fwd_rz)
+    if fwd_norm > 1e-6:
+        cam_fwd_rx /= fwd_norm
+        cam_fwd_rz /= fwd_norm
+    else:
+        cam_fwd_rx, cam_fwd_rz = 0.0, 1.0  # camera looking straight up/down
 
-    # Height: pick several reference columns (closest to camera center) and
-    # average their height estimates for robustness.
+    # Width axis = 90° CCW from forward (points left in image)
+    cam_right_rx, cam_right_rz = -cam_fwd_rz, cam_fwd_rx
+
+    width_projs = [x * cam_right_rx + z * cam_right_rz for x, z in footprint_xz]
+    depth_projs = [x * cam_fwd_rx   + z * cam_fwd_rz   for x, z in footprint_xz]
+
+    width_m = abs(max(width_projs) - min(width_projs))
+    depth_m_out = abs(max(depth_projs) - min(depth_projs))
+    print(f"[sizing/lidar] cam_fwd_room=({cam_fwd_rx:.3f},{cam_fwd_rz:.3f}) "
+          f"width_proj=[{min(width_projs):.3f},{max(width_projs):.3f}] -> width={width_m:.3f}m  "
+          f"depth_proj=[{min(depth_projs):.3f},{max(depth_projs):.3f}] -> depth={depth_m_out:.3f}m")
+
+    # Height: pick reference columns whose floor depth is closest to the median
+    # floor depth across the whole footprint.  Using near-edge columns (minimum
+    # Euclidean distance from camera) systematically underestimates height for
+    # deep furniture like a conference table — the front edge may be only 0.5 m
+    # away while the true representative depth is 2–3 m, compressing the height
+    # estimate by the same ratio.  Median depth is a more stable representative.
     cam_pos = camera_position(extrinsics)
     print(f"[sizing/lidar] camera_world_pos=({cam_pos[0]:.3f},{cam_pos[1]:.3f},{cam_pos[2]:.3f})")
-    distances = [float(np.linalg.norm(w - cam_pos)) for w in sample_world]
-    # Use up to 3 closest columns to average out noise
-    n_ref = min(3, len(distances))
-    ref_indices = sorted(range(len(distances)), key=lambda i: distances[i])[:n_ref]
+    median_floor_depth = float(np.median(sample_floor_z_depth))
+    depth_diffs = [abs(d - median_floor_depth) for d in sample_floor_z_depth]
+    n_ref = min(3, len(depth_diffs))
+    ref_indices = sorted(range(len(depth_diffs)), key=lambda i: depth_diffs[i])[:n_ref]
+    print(f"[sizing/lidar] height ref: median_floor_depth={median_floor_depth:.3f}m "
+          f"ref_cols={[sample_mask_col[i] for i in ref_indices]}")
 
     heights: list[float] = []
     for ref_idx in ref_indices:
@@ -443,8 +473,8 @@ def measure_furniture(
             "intrinsics_fxfycxcy": [fx, fy, cx, cy],
             "rotation_angle_deg": round(math.degrees(angle), 3),
             "samples": _dbg_samples,
-            "footprint_x_span": [round(min(xs), 4), round(max(xs), 4)],
-            "footprint_z_span": [round(min(zs), 4), round(max(zs), 4)],
+            "footprint_width_span": [round(min(width_projs), 4), round(max(width_projs), 4)],
+            "footprint_depth_span": [round(min(depth_projs), 4), round(max(depth_projs), 4)],
             "result": {"width_m": round(width_m, 3), "depth_m": round(depth_m_out, 3), "height_m": round(height_m, 3)},
         }
         safe = re.sub(r"[^\w]+", "_", label).strip("_") or "item"

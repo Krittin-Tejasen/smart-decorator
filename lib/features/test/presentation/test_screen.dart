@@ -386,9 +386,10 @@ class _TestScreenState extends ConsumerState<TestScreen> {
                         : null,
                   ),
                   title: Text(label, style: const TextStyle(fontSize: 13)),
-                  subtitle: isLoaded
-                      ? const Text('Loaded', style: TextStyle(fontSize: 11))
-                      : null,
+                  subtitle: Text(
+                    isLoaded ? 'Loaded · $name' : name,
+                    style: const TextStyle(fontSize: 11),
+                  ),
                   trailing: isLoaded
                       ? null
                       : const Icon(Icons.download_rounded, size: 18),

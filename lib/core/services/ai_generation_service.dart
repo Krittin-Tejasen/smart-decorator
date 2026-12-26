@@ -93,6 +93,8 @@ class AIGenerationService {
       if (request.roomHeightMeters != null)
         'room_height_m': request.roomHeightMeters.toString(),
       if (request.directSegment) 'direct_segment': 'true',
+      if (request.roomPlanObjects != null)
+        'room_plan_objects': jsonEncode(request.roomPlanObjects),
     });
   }
 

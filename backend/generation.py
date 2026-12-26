@@ -719,6 +719,7 @@ async def generate_room(
     room_height_m: float | None = Form(None),
     # Skip AI generation and segment the source photo directly (test/dev use).
     direct_segment: bool = Form(False),
+    room_plan_objects: str | None = Form(None),
 ):
     image_bytes = await image.read()
     mime_type = image.content_type or "image/png"
@@ -735,6 +736,7 @@ async def generate_room(
         floor_plan_points=floor_plan_points,
         room_height_m=room_height_m,
         direct_segment=direct_segment,
+        room_plan_objects=room_plan_objects,
     )
 
 
@@ -760,6 +762,7 @@ async def run_generate_room(
     room_height_m: float | None = None,
     direct_segment: bool = False,
     report: ProgressCallback | None = None,
+    room_plan_objects: str | None = None,
 ) -> dict[str, Any]:
     """The whole generation pipeline: compose prompt -> generate -> critic
     (+ retries) -> products -> optional segmentation.
@@ -898,6 +901,20 @@ async def run_generate_room(
 
         depth_source: str | None = None
 
+        # ── RoomPlan path (highest priority) ─────────────────────────────────
+        # Build a label → list-of-objects map from the iOS RoomPlan result.
+        # Each object carries half-extents hw/hh/hd (metres); full dimension =
+        # half-extent × 2.  Exact label match only — no synonym mapping.
+        rp_by_label: dict[str, list[dict]] = {}
+        if room_plan_objects:
+            try:
+                for obj in json.loads(room_plan_objects):
+                    rp_by_label.setdefault(obj["label"], []).append(obj)
+                print(f"[sizing/roomplan] loaded {sum(len(v) for v in rp_by_label.values())} "
+                      f"objects across {len(rp_by_label)} labels: {list(rp_by_label.keys())}")
+            except Exception as exc:
+                print(f"[sizing/roomplan] failed to parse room_plan_objects: {exc}")
+
         if has_spatial_data:
             depth_source = "lidar"
             try:
@@ -905,6 +922,21 @@ async def run_generate_room(
                 extrinsics = json.loads(camera_extrinsics)
                 plan_points = json.loads(floor_plan_points)
                 for item in seg_result.items:
+                    # Try RoomPlan first: median dimensions across all matched objects.
+                    rp_matches = rp_by_label.get(item.label, [])
+                    if rp_matches:
+                        import statistics as _stats
+                        w = _stats.median(o["hw"] * 2 for o in rp_matches)
+                        h = _stats.median(o["hh"] * 2 for o in rp_matches)
+                        d = _stats.median(o["hd"] * 2 for o in rp_matches)
+                        item.dimensions_m = FurnitureDimensions(
+                            width_m=round(w, 3), height_m=round(h, 3), depth_m=round(d, 3)
+                        )
+                        print(f"[sizing/roomplan] {item.label}: "
+                              f"W={w:.3f}m H={h:.3f}m D={d:.3f}m "
+                              f"(from {len(rp_matches)} RoomPlan object(s))")
+                        continue
+                    # Fall back to LiDAR depth-map math.
                     dims = measure_furniture(
                         mask_png_b64=item.mask_image.split(",", 1)[-1],
                         depth_map_png_b64=depth_map_png,
@@ -1052,6 +1084,7 @@ async def start_generate_room_job(
     floor_plan_points: str | None = Form(None),
     room_height_m: float | None = Form(None),
     direct_segment: bool = Form(False),
+    room_plan_objects: str | None = Form(None),
 ):
     image_bytes = await image.read()
     mime_type = image.content_type or "image/png"
@@ -1080,6 +1113,7 @@ async def start_generate_room_job(
             floor_plan_points=floor_plan_points,
             room_height_m=room_height_m,
             direct_segment=direct_segment,
+            room_plan_objects=room_plan_objects,
         )
     )
     _jobs[job.id] = job
