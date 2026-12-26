@@ -271,6 +271,18 @@ def measure_furniture(
         print("[sizing/lidar] -> None: mask is entirely empty (no True pixels)")
         return None
 
+    # Reject masks that span too much of the image width — these almost always
+    # capture multiple objects (e.g. desk + surrounding chairs + background)
+    # rather than a single furniture item, making width wildly overestimated.
+    # 70 % is generous; a desk filling a third of the frame at typical scan
+    # distance spans ~25–35 % of a wide-angle image.
+    _MAX_MASK_WIDTH_FRACTION = 0.70
+    mask_width_fraction = cols_with_mask.size / mw
+    if mask_width_fraction > _MAX_MASK_WIDTH_FRACTION:
+        print(f"[sizing/lidar] -> None: mask spans {mask_width_fraction:.0%} of image width "
+              f"(limit {_MAX_MASK_WIDTH_FRACTION:.0%}) — likely over-segmented, skipping")
+        return None
+
     angle = room_rotation_angle(floor_plan_points)
     print(f"[sizing/lidar] floor_plan_pts={len(floor_plan_points)} "
           f"room_rotation_angle={math.degrees(angle):.2f}°")
@@ -354,6 +366,34 @@ def measure_furniture(
               f"{len(cols_with_mask[::step])} columns checked")
         return None
 
+    # Remove depth outliers — background objects captured by an over-sized mask
+    # (chairs behind a desk, wall, far furniture) produce footprint points metres
+    # beyond the actual item, inflating W and D by 2–3×.  Keep only samples
+    # whose floor depth is within 1.5 × IQR of the median depth.
+    _med_d = float(np.median(sample_floor_z_depth))
+    _q25 = float(np.percentile(sample_floor_z_depth, 25))
+    _q75 = float(np.percentile(sample_floor_z_depth, 75))
+    _iqr_d = _q75 - _q25
+    _lo_d = _med_d - 1.5 * _iqr_d
+    _hi_d = _med_d + 1.5 * _iqr_d
+    _keep = [i for i, d in enumerate(sample_floor_z_depth) if _lo_d <= d <= _hi_d]
+    if len(_keep) >= _MIN_VALID_SAMPLES:
+        n_removed = len(footprint_xz) - len(_keep)
+        if n_removed > 0:
+            print(f"[sizing/lidar] depth_iqr_filter: kept {len(_keep)}/{len(footprint_xz)} samples "
+                  f"(removed {n_removed} outliers outside depth [{_lo_d:.2f},{_hi_d:.2f}]m, "
+                  f"median={_med_d:.2f}m IQR={_iqr_d:.3f}m)")
+        footprint_xz = [footprint_xz[i] for i in _keep]
+        sample_world = [sample_world[i] for i in _keep]
+        sample_mask_col = [sample_mask_col[i] for i in _keep]
+        sample_floor_z_depth = [sample_floor_z_depth[i] for i in _keep]
+        _dbg_sample_pixels = [_dbg_sample_pixels[i] for i in _keep]
+        if _DEBUG:
+            _dbg_samples = [_dbg_samples[i] for i in _keep]
+    else:
+        print(f"[sizing/lidar] depth_iqr_filter: only {len(_keep)} samples would remain "
+              f"— skipping filter to preserve {len(footprint_xz)} original samples")
+
     # Project footprint onto camera-relative axes so that:
     #   width  = horizontal span across the image (perpendicular to camera forward)
     #   depth  = span into the scene (along camera forward)
@@ -428,19 +468,66 @@ def measure_furniture(
         top_depth_m = float(depth[top_dv, top_du])
         use_top_depth = top_depth_m > _MIN_VALID_DEPTH_M and top_depth_m < ref_floor_depth
 
-        P_top_3d = unproject_pixel(
-            ref_u_cam, ref_v_top_cam,
-            top_depth_m if use_top_depth else ref_floor_depth,
-            intrinsics, extrinsics,
-        )
-        h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
+        if use_top_depth:
+            P_top_3d = unproject_pixel(
+                ref_u_cam, ref_v_top_cam, top_depth_m, intrinsics, extrinsics,
+            )
+            h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
+            h_method = "lidar_top"
+        else:
+            # LiDAR couldn't read the furniture's top surface.  Instead, use the
+            # known camera height to constrain the top pixel's 3-D position:
+            #
+            #   The top of a rectangular piece of furniture sits directly above
+            #   its base (same X,Z as P_bot).  Cast the ray from the camera
+            #   through the top pixel and find the t where it passes through
+            #   X = P_bot.x and Z = P_bot.z — that gives the furniture height.
+            #
+            #   P_top = cam_pos + t × d_world
+            #   constraint: P_top.x ≈ P_bot.x  and  P_top.z ≈ P_bot.z
+            d_cam = np.array([
+                (ref_u_cam - cx) / fx,
+                (ref_v_top_cam - cy) / fy,
+                -1.0,
+            ])
+            m_ext = np.array(extrinsics, dtype=np.float64).reshape(4, 4, order="F")
+            d_world = m_ext[:3, :3] @ d_cam  # rotation only
+
+            # Solve for t using the more numerically stable component (X or Z)
+            dx = float(P_bot_3d[0]) - cam_pos[0]
+            dz = float(P_bot_3d[2]) - cam_pos[2]
+            t_cand: float | None = None
+            if abs(d_world[0]) > abs(d_world[2]) and abs(d_world[0]) > 1e-6:
+                t_cand = dx / d_world[0]
+            elif abs(d_world[2]) > 1e-6:
+                t_cand = dz / d_world[2]
+
+            if t_cand is not None and t_cand > 0.1:
+                h_cam = cam_pos[1] + t_cand * d_world[1] - float(P_bot_3d[1])
+                if 0.01 < h_cam < 6.0:
+                    h = h_cam
+                    h_method = "cam_height"
+                else:
+                    # Geometric result is physically impossible — fall back to
+                    # the floor-depth projection (original method)
+                    P_top_3d = unproject_pixel(
+                        ref_u_cam, ref_v_top_cam, ref_floor_depth, intrinsics, extrinsics,
+                    )
+                    h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
+                    h_method = "floor_depth_fallback"
+            else:
+                P_top_3d = unproject_pixel(
+                    ref_u_cam, ref_v_top_cam, ref_floor_depth, intrinsics, extrinsics,
+                )
+                h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
+                h_method = "floor_depth_fallback"
 
         print(f"  [height ref_idx={ref_idx}] mask_col={ref_col} "
               f"floor_depth={ref_floor_depth:.3f}m "
-              f"top_depth={top_depth_m:.3f}m use_top_depth={use_top_depth} "
+              f"top_depth={top_depth_m:.3f}m use_top_depth={use_top_depth} h_method={h_method} "
               f"bot_px=({ref_u_cam:.1f},{ref_v_bot_cam:.1f}) "
               f"top_px=({ref_u_cam:.1f},{ref_v_top_cam:.1f}) "
-              f"P_bot_y={P_bot_3d[1]:.4f}m P_top_y={P_top_3d[1]:.4f}m "
+              f"P_bot_y={P_bot_3d[1]:.4f}m "
               f"h={h:.4f}m {'ACCEPTED' if h > 0.01 else 'DISCARDED (degenerate)'}")
 
         if h > 0.01:  # discard degenerate estimates
@@ -471,6 +558,8 @@ def measure_furniture(
             "depth_range_m": [depth_min_m, depth_max_m],
             "cam_img": [cam_w, cam_h],
             "intrinsics_fxfycxcy": [fx, fy, cx, cy],
+            "extrinsics": [round(v, 6) for v in extrinsics],
+            "cam_pos": [round(float(v), 4) for v in cam_pos],
             "rotation_angle_deg": round(math.degrees(angle), 3),
             "samples": _dbg_samples,
             "footprint_width_span": [round(min(width_projs), 4), round(max(width_projs), 4)],
