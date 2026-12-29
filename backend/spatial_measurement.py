@@ -12,35 +12,31 @@ the camera angle/perspective is guaranteed not to change. If that prompt
 constraint is ever relaxed to allow re-framing the scene, these numbers
 would be wrong without any error being raised. Treat it as load-bearing.
 
-Approach, mirroring the iOS app's own depth-sampling math
-(ARCameraView.swift's depthSamplePoint):
-  1. Take the segmentation mask's bottom contour (assumes the item rests on
-     the floor — wrong for wall-mounted items or furniture stacked on other
-     furniture, e.g. a lamp on a table).
-  2. Look up real depth at those pixels from the original scan's depth map
-     (the floor itself didn't move, even though what's drawn on it is new).
-  3. Unproject into 3-D world points via the pinhole camera model, then
-     rotate into room-aligned axes using the floor-plan corner points.
-  4. width/depth = footprint extents; height via similar triangles, using
-     the mask's vertical pixel extent at a reliable reference column and
-     that column's known camera distance.
+LiDAR approach (measure_furniture):
+  1. Look up the original scan's depth at every pixel inside the segmentation
+     mask, and unproject each one into a 3-D world point (ARKit: +Y is up).
+  2. Height = top of those points minus the floor level, which is read from the
+     whole depth map. Items that hang or sit on other furniture are measured
+     from their own lowest point instead.
+  3. Width/depth = sides of the tightest rectangle around the points seen from
+     above, so they follow the item's own edges and not the camera's view.
+
+Only surfaces the camera saw are measured, so a side hidden from view (the
+far half of a chair, say) makes that dimension come out short.
 
 Returns None (never a guessed number) whenever too few valid depth samples
 survive — e.g. the original floor was occluded at that spot, or the scan
 simply has no depth data there.
 
-Known limitation to verify on a real device: this assumes the mask's pixel
-grid, the depth map's pixel grid, and the intrinsics' image space all share
-one consistent orientation (landscape, matching ARFrame.capturedImage and
-ARDepthData.depthMap's native sensor orientation). If measured dimensions
-come out swapped or nonsensical, check orientation handling in the capture
-pipeline (ARCameraView.swift's handleCapturePhoto saves the JPEG without an
-explicit UIImage orientation) before suspecting the math below.
+Known limitation: this assumes the mask's pixel grid, the depth map's pixel
+grid, and the intrinsics' image space all share one consistent orientation
+(landscape, matching ARFrame.capturedImage and ARDepthData.depthMap).
 """
 
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import math
 import os
@@ -52,9 +48,21 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-# Minimum number of valid depth samples along the mask's bottom contour
-# before a footprint is trusted enough to report a size.
+# Minimum number of valid depth samples before an item is trusted enough to
+# report a size.
 _MIN_VALID_SAMPLES = 5
+
+# Items measured from their own lowest point, because they don't stand on the
+# floor. Every other label is measured from the floor, which also covers legs
+# the mask or the depth map missed.
+_OFF_FLOOR_LABELS = frozenset({
+    "artwork", "mirror", "curtain", "blinds", "pendant lamp", "chandelier",
+    "table lamp", "vase", "decoration",
+})
+
+# A mask wider than this share of the image has almost certainly swallowed
+# the background. Long tables seen at an angle reach about 75 %.
+_MAX_MASK_WIDTH_FRACTION = 0.90
 
 # Depth values at or below this (metres) are treated as "no real sample" —
 # matches how the iOS encoder leaves unmeasured pixels at 0.
@@ -191,7 +199,7 @@ def unproject_pixel(
     intrinsics: list[float],
     extrinsics: list[float],
 ) -> np.ndarray:
-    """Pinhole unprojection — mirrors ARCameraView.swift's depthSamplePoint.
+    """Pinhole unprojection into ARKit world space.
 
     `intrinsics`: row-major [fx,0,cx, 0,fy,cy, 0,0,1] (9 values).
     `extrinsics`: column-major 4x4 camera-to-world transform (16 values).
@@ -200,7 +208,7 @@ def unproject_pixel(
     fy, cy = intrinsics[4], intrinsics[5]
 
     x_cam = (u - cx) / fx * depth_m
-    y_cam = (v - cy) / fy * depth_m
+    y_cam = (cy - v) / fy * depth_m  # image rows grow down, camera Y grows up
     cam_point = np.array([x_cam, y_cam, -depth_m, 1.0])  # ARKit: camera looks down -Z
 
     m = np.array(extrinsics, dtype=np.float64).reshape(4, 4, order="F")
@@ -213,32 +221,156 @@ def camera_position(extrinsics: list[float]) -> np.ndarray:
     return np.array(extrinsics[12:15], dtype=np.float64)
 
 
-def room_rotation_angle(floor_plan_points: list[dict[str, Any]]) -> float:
-    """Angle (radians) to rotate world X/Z so the room's walls align to the
-    axes, taken from the floor polygon's longest edge.
+def _unproject_grid(
+    depth: np.ndarray,
+    cam_w: float,
+    cam_h: float,
+    intrinsics: list[float],
+    extrinsics: list[float],
+) -> np.ndarray:
+    """unproject_pixel for every depth-map pixel at once: (rows, cols, 3)."""
+    fx, cx = intrinsics[0], intrinsics[2]
+    fy, cy = intrinsics[4], intrinsics[5]
+    dh, dw = depth.shape
+    rows, cols = np.mgrid[0:dh, 0:dw]
+    u = (cols + 0.5) / dw * cam_w
+    v = (rows + 0.5) / dh * cam_h
+    cam_points = np.stack(
+        [(u - cx) / fx * depth, (cy - v) / fy * depth, -depth, np.ones_like(depth)],
+        axis=-1,
+    )
+    m = np.array(extrinsics, dtype=np.float64).reshape(4, 4, order="F")
+    return (cam_points @ m.T)[..., :3]
 
-    Points are {"x":, "y":} where "y" holds world Z (matches the Flutter app's
-    lidar_view.dart, which stores floor-plan points as Offset(x, z)).
+
+def _largest_cluster(points: np.ndarray, voxel: float = 0.12) -> np.ndarray:
+    """The biggest connected group of points. Mask pixels that land on the wall
+    or on furniture behind the item form separate groups and would stretch its
+    footprint by metres."""
+    cells: dict[tuple[int, ...], list[int]] = {}
+    for i, key in enumerate(np.floor(points / voxel).astype(int).tolist()):
+        cells.setdefault(tuple(key), []).append(i)
+    neighbours = list(itertools.product((-1, 0, 1), repeat=3))
+    best: list[int] = []
+    seen: set[tuple[int, ...]] = set()
+    for start in cells:
+        if start in seen:
+            continue
+        seen.add(start)
+        stack, group = [start], []
+        while stack:
+            x, y, z = stack.pop()
+            group += cells[x, y, z]
+            for dx, dy, dz in neighbours:
+                near = (x + dx, y + dy, z + dz)
+                if near in cells and near not in seen:
+                    seen.add(near)
+                    stack.append(near)
+        if len(group) > len(best):
+            best = group
+    return points[best]
+
+
+def _floor_level(heights: np.ndarray, camera_y: float) -> float:
+    """World Y of the floor: the lowest well-populated 2 cm band of the depth
+    points at least 0.5 m under the camera. The scan's own floorY can be off by
+    15 cm, so it isn't used."""
+    low = heights[heights < camera_y - 0.5]
+    if low.size < _MIN_VALID_SAMPLES:
+        return float(np.percentile(heights, 1))
+    edges = np.arange(low.min(), low.max() + 0.04, 0.02)
+    counts, edges = np.histogram(low, bins=edges)
+    first = int(np.argmax(counts >= counts.max() * 0.3))
+    band = first + int(np.argmax(counts[first:first + 3]))
+    return float((edges[band] + edges[band + 1]) / 2)
+
+
+def _footprint(xz: np.ndarray, camera_right: np.ndarray) -> tuple[float, float, float]:
+    """(width, depth, angle in degrees) of the smallest rectangle around the
+    points seen from above. Width is the side closer to the image's horizontal."""
+    best = None
+    for degrees in range(90):
+        a = math.radians(degrees)
+        axes = np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])
+        lo, hi = np.percentile(xz @ axes.T, [1, 99], axis=0)  # ignore stray points
+        sides = hi - lo
+        if best is None or sides[0] * sides[1] < best[0]:
+            best = (sides[0] * sides[1], sides, axes, degrees)
+    _, sides, axes, degrees = best
+    wide = int(np.argmax(np.abs(axes @ camera_right)))
+    return float(sides[wide]), float(sides[1 - wide]), float(degrees)
+
+
+def _encode_depth_png(depth: np.ndarray) -> tuple[str, float, float]:
+    """Inverse of decode_depth_png."""
+    valid = depth > _MIN_VALID_DEPTH_M
+    lo, hi = float(depth[valid].min()), float(depth[valid].max())
+    scaled = (1 - (depth - lo) / max(hi - lo, 1e-4)) * 255
+    buf = BytesIO()
+    Image.fromarray(np.where(valid, np.clip(scaled, 1, 255), 0).astype(np.uint8)).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode(), lo, hi
+
+
+def scan_floor_level(
+    depth_map_png_b64: str,
+    depth_min_m: float,
+    depth_max_m: float,
+    intrinsics: list[float],
+    extrinsics: list[float],
+) -> float:
+    """Floor height in the original scan, for measuring with another depth map."""
+    depth = decode_depth_png(depth_map_png_b64, depth_min_m, depth_max_m)
+    dh, dw = depth.shape
+    cam_w = intrinsics[2] * 2.0
+    points = _unproject_grid(depth, cam_w, cam_w * dh / dw, intrinsics, extrinsics)
+    return _floor_level(
+        points[depth > _MIN_VALID_DEPTH_M][:, 1], float(camera_position(extrinsics)[1])
+    )
+
+
+def calibrate_to_scan(
+    estimate_png_b64: str,
+    estimate_min_m: float,
+    estimate_max_m: float,
+    scan_png_b64: str,
+    scan_min_m: float,
+    scan_max_m: float,
+    furniture_masks_b64: list[str],
+) -> tuple[str, float, float]:
+    """Correct a model's depth estimate of a generated image against the scan.
+
+    The scan knows nothing about furniture the image model drew, but the floor,
+    walls and ceiling are meant to be unchanged. Fit scale and offset there
+    (ignoring furniture, and dropping the worst disagreements such as removed
+    objects), then apply them to the whole estimate. Raises ValueError when
+    there is too little unchanged room to fit against.
     """
-    if len(floor_plan_points) < 2:
-        return 0.0
-    pts = [(float(p["x"]), float(p["y"])) for p in floor_plan_points]
-    best_len = -1.0
-    best_angle = 0.0
-    for i in range(len(pts)):
-        x1, z1 = pts[i]
-        x2, z2 = pts[(i + 1) % len(pts)]
-        dx, dz = x2 - x1, z2 - z1
-        length = math.hypot(dx, dz)
-        if length > best_len:
-            best_len = length
-            best_angle = math.atan2(dz, dx)
-    return -best_angle
+    scan = decode_depth_png(scan_png_b64, scan_min_m, scan_max_m)
+    size = (scan.shape[1], scan.shape[0])
+    estimate = np.asarray(
+        Image.fromarray(decode_depth_png(estimate_png_b64, estimate_min_m, estimate_max_m))
+        .resize(size, Image.BILINEAR)
+    )
+    room = (scan > _MIN_VALID_DEPTH_M) & (estimate > _MIN_VALID_DEPTH_M)
+    for mask_b64 in furniture_masks_b64:
+        mask = decode_mask_png(mask_b64)
+        room &= ~(np.asarray(Image.fromarray(mask.astype(np.uint8) * 255).resize(size, Image.BOX)) > 0)
+    x, y = estimate[room], scan[room]
+    if x.size < 500:
+        raise ValueError(f"only {x.size} unchanged room pixels to calibrate depth against")
 
-
-def _rotate_xz(x: float, z: float, angle: float) -> tuple[float, float]:
-    cos_a, sin_a = math.cos(angle), math.sin(angle)
-    return x * cos_a - z * sin_a, x * sin_a + z * cos_a
+    keep = np.ones(x.size, dtype=bool)
+    for _ in range(8):
+        scale, offset = np.polyfit(x[keep], y[keep], 1)
+        error = np.abs(scale * x + offset - y) / y
+        keep = error <= np.percentile(error, 60)
+    if scale <= 0:
+        raise ValueError("estimated depth does not follow the scan")
+    print(f"[sizing/generated] depth fit: scan = {scale:.2f} * estimate {offset:+.2f} m, "
+          f"median error {np.median(error):.1%}")
+    corrected = np.where(estimate > _MIN_VALID_DEPTH_M,
+                         np.maximum(scale * estimate + offset, 0.1), 0.0)
+    return _encode_depth_png(corrected.astype(np.float32))
 
 
 def measure_furniture(
@@ -250,250 +382,69 @@ def measure_furniture(
     extrinsics: list[float],
     floor_plan_points: list[dict[str, Any]],
     label: str = "",
+    floor_y: float | None = None,
 ) -> dict[str, float] | None:
     """Returns {"width_m", "depth_m", "height_m"}, or None if there wasn't
-    enough valid depth under this item's footprint to trust a result."""
+    enough valid depth under this item to trust a result."""
     mask = decode_mask_png(mask_png_b64)
     depth = decode_depth_png(depth_map_png_b64, depth_min_m, depth_max_m)
 
     mh, mw = mask.shape
     dh, dw = depth.shape
-    valid_depth_px = int(np.count_nonzero(depth > _MIN_VALID_DEPTH_M))
     print(f"[sizing/lidar] label={label!r} mask={mw}x{mh} depth_map={dw}x{dh} "
-          f"depth_range=[{depth_min_m:.2f},{depth_max_m:.2f}]m "
-          f"valid_depth_px={valid_depth_px}/{depth.size}")
-    if mw == 0 or mh == 0 or dw == 0 or dh == 0:
-        print("[sizing/lidar] -> None: empty mask or depth map")
-        return None
-
-    cols_with_mask = np.where(np.any(mask, axis=0))[0]
-    if cols_with_mask.size == 0:
+          f"depth_range=[{depth_min_m:.2f},{depth_max_m:.2f}]m")
+    if not mask.any():
         print("[sizing/lidar] -> None: mask is entirely empty (no True pixels)")
         return None
 
-    # Reject masks that span too much of the image width — these almost always
-    # capture multiple objects (e.g. desk + surrounding chairs + background)
-    # rather than a single furniture item, making width wildly overestimated.
-    # 70 % is generous; a desk filling a third of the frame at typical scan
-    # distance spans ~25–35 % of a wide-angle image.
-    _MAX_MASK_WIDTH_FRACTION = 0.70
-    mask_width_fraction = cols_with_mask.size / mw
+    mask_width_fraction = np.any(mask, axis=0).sum() / mw
     if mask_width_fraction > _MAX_MASK_WIDTH_FRACTION:
         print(f"[sizing/lidar] -> None: mask spans {mask_width_fraction:.0%} of image width "
               f"(limit {_MAX_MASK_WIDTH_FRACTION:.0%}) — likely over-segmented, skipping")
         return None
 
-    angle = room_rotation_angle(floor_plan_points)
-    print(f"[sizing/lidar] floor_plan_pts={len(floor_plan_points)} "
-          f"room_rotation_angle={math.degrees(angle):.2f}°")
+    # The intrinsics are in camera-image space. cx * 2 is the image width to
+    # within a few pixels; cy sits further off centre, so the height comes from
+    # the mask's aspect ratio instead.
+    cam_w = intrinsics[2] * 2.0
+    cam_h = cam_w * mh / mw
 
-    # The intrinsics (fx, fy, cx, cy) are in camera-image space; the depth
-    # map is a lower-resolution thumbnail of the same frustum.  Mask pixels
-    # must be mapped to camera-image coordinates before unprojection, not to
-    # depth-buffer coordinates — using depth-buffer coordinates directly with
-    # camera-image intrinsics produces a ~10–15× scale error and large angular
-    # offsets.  We derive camera image dimensions from the principal point
-    # (cx * 2 ≈ imageWidth; cy * 2 ≈ imageHeight), which is accurate to <1 px
-    # for every ARKit sensor tested.
-    cam_w = intrinsics[2] * 2.0  # cx * 2 ≈ imageWidth
-    cam_h = intrinsics[5] * 2.0  # cy * 2 ≈ imageHeight
-    fx, fy = intrinsics[0], intrinsics[4]
-    cx, cy = intrinsics[2], intrinsics[5]
-    print(f"[sizing/lidar] intrinsics: fx={fx:.1f} fy={fy:.1f} cx={cx:.1f} cy={cy:.1f} "
-          f"-> cam_img={cam_w:.0f}x{cam_h:.0f}")
-    print(f"[sizing/lidar] mask_cols_with_pixels={cols_with_mask.size} "
-          f"mask_col_span=[{int(cols_with_mask.min())},{int(cols_with_mask.max())}]")
+    valid = depth > _MIN_VALID_DEPTH_M
+    points = _unproject_grid(depth, cam_w, cam_h, intrinsics, extrinsics)
 
-    footprint_xz: list[tuple[float, float]] = []
-    sample_world: list[np.ndarray] = []
-    sample_mask_col: list[int] = []
-    sample_floor_z_depth: list[float] = []  # Z-axis depth (not Euclidean) for height
-    _dbg_sample_pixels: list[tuple[int, int]] = []  # depth-space (du, dv) for image overlay
-    _dbg_samples: list[dict] = []
+    small = np.asarray(
+        Image.fromarray(mask.astype(np.uint8) * 255).resize((dw, dh), Image.BOX)
+    ) > 127
+    # Depth pixels on the outline mix the item with whatever is behind it, so
+    # drop them when enough of the item is left without.
+    inner = small.copy()
+    inner[1:] &= small[:-1]
+    inner[:-1] &= small[1:]
+    inner[:, 1:] &= small[:, :-1]
+    inner[:, :-1] &= small[:, 1:]
+    if np.count_nonzero(inner & valid) >= 50:
+        small = inner
 
-    # Sample a bounded number of columns across the footprint — the depth
-    # map's resolution is much lower than the mask's, so every column isn't
-    # needed or meaningful.
-    step = max(1, cols_with_mask.size // 64)
-    skipped_no_depth = 0
-    for col in cols_with_mask[::step]:
-        rows_in_col = np.where(mask[:, col])[0]
-        if rows_in_col.size == 0:
-            continue
-        bottom_row = int(rows_in_col.max())
-
-        # Scale mask-space pixel → depth-buffer space for the depth lookup.
-        du = min(max(int(col / mw * dw), 0), dw - 1)
-        dv = min(max(int(bottom_row / mh * dh), 0), dh - 1)
-
-        depth_m = float(depth[dv, du])
-        if depth_m <= _MIN_VALID_DEPTH_M:
-            skipped_no_depth += 1
-            if _DEBUG:
-                print(f"    [sample] mask_col={col} bottom_row={bottom_row} "
-                      f"-> depth[{dv},{du}]={depth_m:.4f}m SKIP (no valid depth)")
-            continue  # occluded or missing in the original scan
-
-        # Scale mask-space pixel → camera-image space for correct unprojection.
-        img_u = col / mw * cam_w
-        img_v = bottom_row / mh * cam_h
-        world = unproject_pixel(img_u, img_v, depth_m, intrinsics, extrinsics)
-        rx, rz = _rotate_xz(float(world[0]), float(world[2]), angle)
-        footprint_xz.append((rx, rz))
-        sample_world.append(world)
-        sample_mask_col.append(int(col))
-        sample_floor_z_depth.append(depth_m)
-        _dbg_sample_pixels.append((du, dv))
-
-        if _DEBUG:
-            _dbg_samples.append({
-                "mask_col": int(col), "bottom_row": int(bottom_row),
-                "depth_px": [int(du), int(dv)], "depth_m": round(depth_m, 4),
-                "img_uv": [round(img_u, 1), round(img_v, 1)],
-                "world_xyz": [round(float(world[0]), 4), round(float(world[1]), 4), round(float(world[2]), 4)],
-                "rotated_xz": [round(rx, 4), round(rz, 4)],
-            })
-            print(f"    [sample] mask({col},{bottom_row}) -> depth({du},{dv})={depth_m:.3f}m "
-                  f"img_uv=({img_u:.1f},{img_v:.1f}) world=({world[0]:.3f},{world[1]:.3f},{world[2]:.3f}) "
-                  f"rotated=({rx:.3f},{rz:.3f})")
-
-    print(f"[sizing/lidar] columns_sampled={len(cols_with_mask[::step])} "
-          f"valid={len(footprint_xz)} skipped_no_depth={skipped_no_depth}")
-
-    if len(footprint_xz) < _MIN_VALID_SAMPLES:
-        print(f"[sizing/lidar] -> None: only {len(footprint_xz)} valid depth samples "
-              f"under the footprint (need {_MIN_VALID_SAMPLES}), out of "
-              f"{len(cols_with_mask[::step])} columns checked")
+    item = points[small & valid]
+    if len(item) < _MIN_VALID_SAMPLES:
+        print(f"[sizing/lidar] -> None: only {len(item)} valid depth samples "
+              f"inside the mask (need {_MIN_VALID_SAMPLES})")
         return None
 
-    # Remove depth outliers — background objects captured by an over-sized mask
-    # (chairs behind a desk, wall, far furniture) produce footprint points metres
-    # beyond the actual item, inflating W and D by 2–3×.  Keep only samples
-    # whose floor depth is within 1.5 × IQR of the median depth.
-    _med_d = float(np.median(sample_floor_z_depth))
-    _q25 = float(np.percentile(sample_floor_z_depth, 25))
-    _q75 = float(np.percentile(sample_floor_z_depth, 75))
-    _iqr_d = _q75 - _q25
-    _lo_d = _med_d - 1.5 * _iqr_d
-    _hi_d = _med_d + 1.5 * _iqr_d
-    _keep = [i for i, d in enumerate(sample_floor_z_depth) if _lo_d <= d <= _hi_d]
-    if len(_keep) >= _MIN_VALID_SAMPLES:
-        n_removed = len(footprint_xz) - len(_keep)
-        if n_removed > 0:
-            print(f"[sizing/lidar] depth_iqr_filter: kept {len(_keep)}/{len(footprint_xz)} samples "
-                  f"(removed {n_removed} outliers outside depth [{_lo_d:.2f},{_hi_d:.2f}]m, "
-                  f"median={_med_d:.2f}m IQR={_iqr_d:.3f}m)")
-        footprint_xz = [footprint_xz[i] for i in _keep]
-        sample_world = [sample_world[i] for i in _keep]
-        sample_mask_col = [sample_mask_col[i] for i in _keep]
-        sample_floor_z_depth = [sample_floor_z_depth[i] for i in _keep]
-        _dbg_sample_pixels = [_dbg_sample_pixels[i] for i in _keep]
-        if _DEBUG:
-            _dbg_samples = [_dbg_samples[i] for i in _keep]
-    else:
-        print(f"[sizing/lidar] depth_iqr_filter: only {len(_keep)} samples would remain "
-              f"— skipping filter to preserve {len(footprint_xz)} original samples")
+    item = _largest_cluster(item)
 
-    # Project footprint onto camera-relative axes so that:
-    #   width  = horizontal span across the image (perpendicular to camera forward)
-    #   depth  = span into the scene (along camera forward)
-    # This fixes the W/D swap that occurs when the room rotation aligns the
-    # floor-plan's longest wall to the X axis regardless of where the camera
-    # is pointing — if the camera faces along the room's long axis, raw X-span
-    # ends up measuring the room depth instead of the furniture width.
-    m_ext = np.array(extrinsics, dtype=np.float64).reshape(4, 4, order="F")
-    # ARKit: camera looks toward -Z in camera space → forward in world = -m[:3,2]
-    cam_fwd_rx, cam_fwd_rz = _rotate_xz(
-        float(-m_ext[0, 2]), float(-m_ext[2, 2]), angle
-    )
-    fwd_norm = math.hypot(cam_fwd_rx, cam_fwd_rz)
-    if fwd_norm > 1e-6:
-        cam_fwd_rx /= fwd_norm
-        cam_fwd_rz /= fwd_norm
-    else:
-        cam_fwd_rx, cam_fwd_rz = 0.0, 1.0  # camera looking straight up/down
+    camera_y = float(camera_position(extrinsics)[1])
+    if floor_y is None:
+        floor_y = _floor_level(points[valid][:, 1], camera_y)
+    bottom_y, top_y = np.percentile(item[:, 1], [1, 99])
+    base_y = bottom_y if label.strip().lower() in _OFF_FLOOR_LABELS else floor_y
+    height_m = float(top_y - base_y)
 
-    # Width axis = 90° CCW from forward (points left in image)
-    cam_right_rx, cam_right_rz = -cam_fwd_rz, cam_fwd_rx
-
-    width_projs = [x * cam_right_rx + z * cam_right_rz for x, z in footprint_xz]
-    depth_projs = [x * cam_fwd_rx   + z * cam_fwd_rz   for x, z in footprint_xz]
-
-    width_m = abs(max(width_projs) - min(width_projs))
-    depth_m_out = abs(max(depth_projs) - min(depth_projs))
-    print(f"[sizing/lidar] cam_fwd_room=({cam_fwd_rx:.3f},{cam_fwd_rz:.3f}) "
-          f"width_proj=[{min(width_projs):.3f},{max(width_projs):.3f}] -> width={width_m:.3f}m  "
-          f"depth_proj=[{min(depth_projs):.3f},{max(depth_projs):.3f}] -> depth={depth_m_out:.3f}m")
-
-    # Height: pick reference columns whose floor depth is closest to the median
-    # floor depth across the whole footprint.  Using near-edge columns (minimum
-    # Euclidean distance from camera) systematically underestimates height for
-    # deep furniture like a conference table — the front edge may be only 0.5 m
-    # away while the true representative depth is 2–3 m, compressing the height
-    # estimate by the same ratio.  Median depth is a more stable representative.
-    cam_pos = camera_position(extrinsics)
-    print(f"[sizing/lidar] camera_world_pos=({cam_pos[0]:.3f},{cam_pos[1]:.3f},{cam_pos[2]:.3f})")
-    median_floor_depth = float(np.median(sample_floor_z_depth))
-    depth_diffs = [abs(d - median_floor_depth) for d in sample_floor_z_depth]
-    n_ref = min(3, len(depth_diffs))
-    ref_indices = sorted(range(len(depth_diffs)), key=lambda i: depth_diffs[i])[:n_ref]
-    print(f"[sizing/lidar] height ref: median_floor_depth={median_floor_depth:.3f}m "
-          f"ref_cols={[sample_mask_col[i] for i in ref_indices]}")
-
-    heights: list[float] = []
-    for ref_idx in ref_indices:
-        ref_col = sample_mask_col[ref_idx]
-        # Use the Z-axis depth from the depth map — NOT the Euclidean distance.
-        # unproject_pixel expects depth along the camera's -Z axis; Euclidean
-        # distance differs by up to 10-15% for off-centre pixels and would
-        # stretch height estimates by that margin.
-        ref_floor_depth = sample_floor_z_depth[ref_idx]
-
-        rows_in_ref_col = np.where(mask[:, ref_col])[0]
-        ref_u_cam = ref_col / mw * cam_w
-        ref_v_bot_cam = float(rows_in_ref_col.max()) / mh * cam_h
-        ref_v_top_cam = float(rows_in_ref_col.min()) / mh * cam_h
-
-        # Bottom point: floor surface at the base of the furniture.
-        P_bot_3d = unproject_pixel(ref_u_cam, ref_v_bot_cam, ref_floor_depth,
-                                   intrinsics, extrinsics)
-
-        # Top point: try to use the actual surface depth from the LiDAR depth
-        # map at the top of the mask.  LiDAR scans the furniture surface, so
-        # the top pixel should have a valid, shallower depth than the floor.
-        # Fall back to the floor depth if the top pixel has no valid reading
-        # (e.g. the furniture top is out of the LiDAR range or unlit).
-        top_du = min(max(int(ref_col / mw * dw), 0), dw - 1)
-        top_dv = min(max(int(rows_in_ref_col.min() / mh * dh), 0), dh - 1)
-        top_depth_m = float(depth[top_dv, top_du])
-        use_top_depth = top_depth_m > _MIN_VALID_DEPTH_M and top_depth_m < ref_floor_depth
-
-        P_top_3d = unproject_pixel(
-            ref_u_cam, ref_v_top_cam,
-            top_depth_m if use_top_depth else ref_floor_depth,
-            intrinsics, extrinsics,
-        )
-        h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
-
-        print(f"  [height ref_idx={ref_idx}] mask_col={ref_col} "
-              f"floor_depth={ref_floor_depth:.3f}m "
-              f"top_depth={top_depth_m:.3f}m use_top_depth={use_top_depth} "
-              f"bot_px=({ref_u_cam:.1f},{ref_v_bot_cam:.1f}) "
-              f"top_px=({ref_u_cam:.1f},{ref_v_top_cam:.1f}) "
-              f"P_bot_y={P_bot_3d[1]:.4f}m P_top_y={P_top_3d[1]:.4f}m "
-              f"h={h:.4f}m {'ACCEPTED' if h > 0.01 else 'DISCARDED (degenerate)'}")
-
-        if h > 0.01:  # discard degenerate estimates
-            heights.append(h)
-
-    if not heights:
-        print("[sizing/lidar] -> None: all height estimates were degenerate (h <= 0.01)")
-        return None
-    height_m = float(np.median(heights))
+    right = np.array([extrinsics[0], extrinsics[2]], dtype=np.float64)
+    width_m, depth_m_out, angle = _footprint(item[:, [0, 2]], right)
 
     # Sanity check: discard measurements that are physically implausible for
-    # furniture. Near-zero values indicate the mask captured a flat surface
-    # (table edge, floor strip) rather than a 3-D object.
+    # furniture.
     _MIN_HEIGHT = 0.15  # 15 cm — no piece of furniture is shorter than this
     _MIN_DIM = 0.05     # 5 cm for width/depth (narrow items like a shelf are OK)
     if height_m < _MIN_HEIGHT or width_m < _MIN_DIM or depth_m_out < _MIN_DIM:
@@ -501,6 +452,12 @@ def measure_furniture(
               f"W={width_m:.3f}m D={depth_m_out:.3f}m H={height_m:.3f}m "
               f"(H<{_MIN_HEIGHT}m or W/D<{_MIN_DIM}m — likely mis-segmented mask)")
         return None
+
+    result = {
+        "width_m": round(width_m, 3),
+        "depth_m": round(depth_m_out, 3),
+        "height_m": round(height_m, 3),
+    }
 
     if _DEBUG:
         ts = _ts()
@@ -510,34 +467,29 @@ def measure_furniture(
             "mask_shape": [mw, mh], "depth_shape": [dw, dh],
             "depth_range_m": [depth_min_m, depth_max_m],
             "cam_img": [cam_w, cam_h],
-            "intrinsics_fxfycxcy": [fx, fy, cx, cy],
+            "intrinsics_fxfycxcy": [intrinsics[0], intrinsics[4], intrinsics[2], intrinsics[5]],
             "extrinsics": [round(v, 6) for v in extrinsics],
-            "cam_pos": [round(float(v), 4) for v in cam_pos],
-            "rotation_angle_deg": round(math.degrees(angle), 3),
-            "samples": _dbg_samples,
-            "footprint_width_span": [round(min(width_projs), 4), round(max(width_projs), 4)],
-            "footprint_depth_span": [round(min(depth_projs), 4), round(max(depth_projs), 4)],
-            "result": {"width_m": round(width_m, 3), "depth_m": round(depth_m_out, 3), "height_m": round(height_m, 3)},
+            "point_count": len(item),
+            "camera_y": round(camera_y, 4),
+            "floor_y": round(floor_y, 4),
+            "bottom_y": round(float(bottom_y), 4),
+            "top_y": round(float(top_y), 4),
+            "rotation_angle_deg": angle,
+            "result": result,
         }
         safe = re.sub(r"[^\w]+", "_", label).strip("_") or "item"
         json_path = os.path.join(_dbg_dir(), f"{ts}_{safe}_lidar.json")
         with open(json_path, "w") as f:
             json.dump(dbg, f, indent=2)
-        depth_path = _save_depth_png(depth, f"{ts}_{safe}_lidar_depth")
-        mask_path = _save_mask_png(mask, f"{ts}_{safe}_lidar_mask")
-        composite_path = _save_composite(depth, mask, _dbg_sample_pixels, f"{ts}_{safe}_lidar_composite")
+        sample_pixels = [(int(c), int(r)) for r, c in np.argwhere(small & valid)[::40]]
+        _save_depth_png(depth, f"{ts}_{safe}_lidar_depth")
+        _save_mask_png(mask, f"{ts}_{safe}_lidar_mask")
+        _save_composite(depth, mask, sample_pixels, f"{ts}_{safe}_lidar_composite")
         print(f"[debug] saved: {json_path}")
-        print(f"[debug] saved: {depth_path}")
-        print(f"[debug] saved: {mask_path}")
-        print(f"[debug] saved: {composite_path}")
 
-    print(f"[sizing/lidar] -> OK: {len(footprint_xz)} samples, "
+    print(f"[sizing/lidar] -> OK: {len(item)} samples, floor_y={floor_y:.2f} "
           f"W={width_m:.2f}m D={depth_m_out:.2f}m H={height_m:.2f}m")
-    return {
-        "width_m": round(width_m, 3),
-        "depth_m": round(depth_m_out, 3),
-        "height_m": round(height_m, 3),
-    }
+    return result
 
 
 # ── Monocular-depth path ──────────────────────────────────────────────────────

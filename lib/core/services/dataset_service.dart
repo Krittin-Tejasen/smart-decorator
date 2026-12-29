@@ -49,18 +49,4 @@ class DatasetService {
     await file.writeAsString(const JsonEncoder.withIndent('  ').convert(data));
     return file.path;
   }
-
-  /// Lists all saved scan sessions, newest first.
-  static Future<List<File>> listSessions() async {
-    final dir = await _docsDir();
-    if (!await dir.exists()) return [];
-    final files = await dir
-        .list()
-        .where((e) => e is File && (e.path.endsWith('.json')) &&
-            e.path.split('/').last.startsWith('scan_'))
-        .cast<File>()
-        .toList();
-    files.sort((a, b) => b.path.compareTo(a.path));
-    return files;
-  }
 }

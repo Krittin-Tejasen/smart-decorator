@@ -32,7 +32,12 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from PIL import Image, ImageDraw
 
 from segmentation import FurnitureDimensions, run_segmentation
-from spatial_measurement import measure_furniture, measure_furniture_monocular
+from spatial_measurement import (
+    calibrate_to_scan,
+    measure_furniture,
+    measure_furniture_monocular,
+    scan_floor_level,
+)
 
 router = APIRouter(tags=["generation"])
 
@@ -420,10 +425,12 @@ async def fetch_output_as_data_url(client: httpx.AsyncClient, output_url: str, t
     if output_url.startswith("data:image"):
         return output_url
 
-    response = await client.get(
-        output_url,
-        headers={"Authorization": f"Bearer {token}"},
-    )
+    # Only Replicate's API gets the token. Output files usually sit behind a
+    # pre-signed link, and storage rejects a request that carries both.
+    headers = {}
+    if httpx.URL(output_url).host == "api.replicate.com":
+        headers["Authorization"] = f"Bearer {token}"
+    response = await client.get(output_url, headers=headers)
     response.raise_for_status()
 
     mime_type = response.headers.get("content-type", "image/png").split(";")[0]
@@ -921,6 +928,25 @@ async def run_generate_room(
                 intrinsics = json.loads(camera_intrinsics)
                 extrinsics = json.loads(camera_extrinsics)
                 plan_points = json.loads(floor_plan_points)
+
+                # The scan only describes the original photo. A generated image
+                # holds furniture that was never scanned, so estimate its depth
+                # and correct that against the scan's floor and walls.
+                measure_depth = (depth_map_png, depth_min_m, depth_max_m)
+                floor_y = None
+                if not direct_segment:
+                    depth_source = "lidar+model"
+                    from depth_estimation import estimate_depth
+                    progress("segment", "Estimating depth from the design", 0.95)
+                    estimate = await asyncio.get_event_loop().run_in_executor(
+                        None, estimate_depth, gen_bytes
+                    )
+                    floor_y = scan_floor_level(*measure_depth, intrinsics, extrinsics)
+                    measure_depth = calibrate_to_scan(
+                        *estimate, *measure_depth,
+                        [i.mask_image.split(",", 1)[-1] for i in seg_result.items],
+                    )
+
                 for item in seg_result.items:
                     # Try RoomPlan first: median dimensions across all matched objects.
                     rp_matches = rp_by_label.get(item.label, [])
@@ -936,12 +962,13 @@ async def run_generate_room(
                               f"W={w:.3f}m H={h:.3f}m D={d:.3f}m "
                               f"(from {len(rp_matches)} RoomPlan object(s))")
                         continue
-                    # Fall back to LiDAR depth-map math.
+                    # Fall back to depth-map math.
                     dims = measure_furniture(
                         mask_png_b64=item.mask_image.split(",", 1)[-1],
-                        depth_map_png_b64=depth_map_png,
-                        depth_min_m=depth_min_m,
-                        depth_max_m=depth_max_m,
+                        depth_map_png_b64=measure_depth[0],
+                        depth_min_m=measure_depth[1],
+                        depth_max_m=measure_depth[2],
+                        floor_y=floor_y,
                         intrinsics=intrinsics,
                         extrinsics=extrinsics,
                         floor_plan_points=plan_points,

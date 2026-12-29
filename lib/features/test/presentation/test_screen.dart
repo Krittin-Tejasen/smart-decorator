@@ -37,8 +37,10 @@ class _TestScreenState extends ConsumerState<TestScreen> {
   bool _isSavingLog = false;
 
   // ── Saved session loader ────────────────────────────────────────────────
-  List<File> _savedSessions = [];
+  List<ScanSession> _savedSessions = [];
   bool _loadingSessions = false;
+  String? _sessionsError;
+  String? _openingSessionName;
   String? _loadedSessionName;
 
   @override
@@ -48,24 +50,51 @@ class _TestScreenState extends ConsumerState<TestScreen> {
   }
 
   Future<void> _refreshSessions() async {
-    setState(() => _loadingSessions = true);
-    final files = await DatasetService.listSessions();
-    if (mounted) setState(() { _savedSessions = files; _loadingSessions = false; });
+    setState(() {
+      _loadingSessions = true;
+      _sessionsError = null;
+    });
+    try {
+      final sessions = await DebugService().listSessions();
+      if (mounted) setState(() => _savedSessions = sessions);
+    } catch (e) {
+      if (mounted) setState(() => _sessionsError = e.toString());
+    } finally {
+      if (mounted) setState(() => _loadingSessions = false);
+    }
   }
 
-  Future<void> _loadSession(File jsonFile) async {
-    final raw = await jsonFile.readAsString();
-    final data = jsonDecode(raw) as Map<String, dynamic>;
+  Future<void> _loadSession(ScanSession session) async {
+    setState(() => _openingSessionName = session.scanFile);
+    try {
+      final service = DebugService();
+      final jsonFile = await service.downloadSessionFile(session.scanFile);
+      final photoName = session.photoFile;
+      final photo = photoName == null
+          ? null
+          : await service.downloadSessionFile(photoName);
+      final data = jsonDecode(await jsonFile.readAsString())
+          as Map<String, dynamic>;
+      if (mounted) _applySession(session.scanFile, data, photo);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Load failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _openingSessionName = null);
+    }
+  }
 
+  void _applySession(String name, Map<String, dynamic> data, File? photo) {
     final scanMap = data['scan'] as Map<String, dynamic>?;
     final arMap   = data['ar_capture'] as Map<String, dynamic>?;
 
     if (scanMap == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Invalid session file: missing "scan" key')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Invalid session file: missing "scan" key')),
+      );
       return;
     }
 
@@ -90,21 +119,16 @@ class _TestScreenState extends ConsumerState<TestScreen> {
       ..setScanCompleted();
 
     if (arMap != null) {
-      final arCapture = ARCaptureState.fromMap(arMap);
-      notifier.setARCaptureState(arCapture);
-
-      final photoFile = File(arCapture.imagePath);
-      if (await photoFile.exists()) {
-        notifier.setUploadedImage(photoFile);
-      }
+      notifier.setARCaptureState(ARCaptureState.fromMap(arMap));
     }
+    // The imagePath inside the JSON points at the phone that captured it, so
+    // use the photo downloaded alongside the scan.
+    if (photo != null) notifier.setUploadedImage(photo);
 
-    if (mounted) {
-      setState(() => _loadedSessionName = jsonFile.path.split('/').last);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Loaded: ${jsonFile.path.split('/').last}')),
-      );
-    }
+    setState(() => _loadedSessionName = name);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Loaded: $name')),
+    );
   }
 
   Future<void> _pickPhoto() async {
@@ -352,26 +376,25 @@ class _TestScreenState extends ConsumerState<TestScreen> {
               padding: EdgeInsets.symmetric(vertical: 12),
               child: CircularProgressIndicator(strokeWidth: 2),
             ))
-          else if (_savedSessions.isEmpty)
+          else if (_sessionsError != null || _savedSessions.isEmpty)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
                 child: Text(
-                  'No saved sessions yet.\n'
-                  'Complete a scan and tap "Save Scan Data" on this screen first.',
+                  _sessionsError != null
+                      ? 'Could not reach the backend: $_sessionsError'
+                      : 'No sessions found. Add scan_N.json and '
+                          'ar_photo_N.jpg files to scan_n_photo/ on the backend '
+                          'machine.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
             )
           else
-            ...  _savedSessions.map((f) {
-              final name = f.path.split('/').last;
+            ..._savedSessions.map((session) {
+              final name = session.scanFile;
               final isLoaded = _loadedSessionName == name;
-              final tsStr = name.replaceFirst('scan_', '').replaceFirst('.json', '');
-              final ts = int.tryParse(tsStr);
-              final label = ts != null
-                  ? DateTime.fromMillisecondsSinceEpoch(ts).toLocal().toString().substring(0, 16)
-                  : name;
+              final isOpening = _openingSessionName == name;
               return Card(
                 color: isLoaded
                     ? Theme.of(context).colorScheme.primaryContainer
@@ -385,15 +408,23 @@ class _TestScreenState extends ConsumerState<TestScreen> {
                         ? Theme.of(context).colorScheme.primary
                         : null,
                   ),
-                  title: Text(label, style: const TextStyle(fontSize: 13)),
+                  title: Text(name, style: const TextStyle(fontSize: 13)),
                   subtitle: Text(
-                    isLoaded ? 'Loaded · $name' : name,
+                    session.photoFile ?? 'No matching photo',
                     style: const TextStyle(fontSize: 11),
                   ),
-                  trailing: isLoaded
+                  trailing: isOpening
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : isLoaded
+                          ? null
+                          : const Icon(Icons.download_rounded, size: 18),
+                  onTap: isLoaded || _openingSessionName != null
                       ? null
-                      : const Icon(Icons.download_rounded, size: 18),
-                  onTap: isLoaded ? null : () => _loadSession(f),
+                      : () => _loadSession(session),
                 ),
               );
             }),
@@ -415,7 +446,7 @@ class _TestScreenState extends ConsumerState<TestScreen> {
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
-                  'Photo not found at saved path — pick the room photo from Files.',
+                  'No photo for this session — pick the room photo from Files.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: Theme.of(context).colorScheme.error,
                   ),

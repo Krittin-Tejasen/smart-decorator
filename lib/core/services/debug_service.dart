@@ -5,8 +5,34 @@ import 'package:path_provider/path_provider.dart';
 
 import 'api_service.dart';
 
+typedef ScanSession = ({String scanFile, String? photoFile});
+
 class DebugService {
   final Dio _dio = ApiService().dio;
+
+  /// Lists the scan + photo pairs in the backend's scan_n_photo/ folder.
+  Future<List<ScanSession>> listSessions() async {
+    final response = await _dio.get<Map<String, dynamic>>('/debug/sessions');
+    final sessions = response.data?['sessions'] as List? ?? [];
+    return [
+      for (final s in sessions.cast<Map<String, dynamic>>())
+        (
+          scanFile: s['scan_file'] as String,
+          photoFile: s['photo_file'] as String?,
+        ),
+    ];
+  }
+
+  /// Downloads one scan_n_photo/ file into the app's temporary folder.
+  Future<File> downloadSessionFile(String name) async {
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/$name');
+    await _dio.download(
+      '/debug/sessions/${Uri.encodeComponent(name)}',
+      file.path,
+    );
+    return file;
+  }
 
   /// Downloads the sizing debug zip from the backend and saves it to the
   /// app's Documents folder (visible in Files app on iOS).
