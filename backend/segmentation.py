@@ -1396,8 +1396,12 @@ def relabel_bedside_tables(dets: list[dict]) -> None:
 #   - a "stool" in front of a sofa or bed is an ottoman (a pouf); a bar stool
 #     stands at a counter or desk.
 # Only the TV itself is trusted from DINO's decoys, and only when it is sure.
+# 0.5 was set for grounding-dino-tiny; base scores the same wall TVs 0.28-0.49,
+# so at 0.5 no TV bench was ever renamed (0/6 on the v2 answer key, all called
+# "dresser"/"desk"). At 0.30: 4/6, with no wrong "tv stand" on the key or the
+# 56 test rooms (2026-12-11). 0.25 gave the same; 0.35 only 3/6.
 _TV_LABELS = frozenset({"tv", "television"})
-_TV_MIN_CONFIDENCE = 0.5
+_TV_MIN_CONFIDENCE = 0.30
 _TV_GAP_MAX = 0.15                # TV bottom to the piece's top, share of image height
 _TV_GAP_MIN = -0.02
 _TV_BENCH_LABELS = frozenset({"console table", "cabinet", "sideboard", "dresser", "bookshelf"})
@@ -1676,6 +1680,25 @@ _CLIP_TEMPLATES = ("a photo of a {}.", "a {} on a white background.", "a product
 _CLIP_MIN_P = 0.6
 _CLIP_MIN_RATIO = 5.0
 
+# armchair vs chair is a product-type split ("seat" above predates it), and
+# DINO can't make it: grounding-dino-base glues "armchair chair chair chair"
+# onto desk chairs and lounge armchairs alike, and even its per-phrase scores
+# overlap. CLIP on the cut-out can: summed over the three chair names, the 4
+# desk/office chairs of the v2 key scored 0.80-0.89, the 7 armchairs 0.10-0.67
+# (2026-12-26). The pick is the most likely chair name.
+_ARMCHAIR_OR_CHAIR = ("armchair", "chair", "dining chair", "office chair")
+_CHAIR_MIN_P = 0.75
+
+
+def chair_verdict(probs) -> str | None:
+    """The chair name for an "armchair" card when CLIP's probabilities over
+    _ARMCHAIR_OR_CHAIR put at least _CHAIR_MIN_P on the chair names; None
+    keeps "armchair"."""
+    chairs = [float(p) for p in probs[1:]]
+    if sum(chairs) < _CHAIR_MIN_P:
+        return None
+    return _ARMCHAIR_OR_CHAIR[1 + chairs.index(max(chairs))]
+
 
 def clip_candidates(label: str) -> list[str] | None:
     """Labels CLIP may pick between for a DINO label: its own type plus the
@@ -1791,13 +1814,8 @@ def relabel_with_clip(img: Image.Image, detections: list[dict]) -> None:
     if model is None:
         return
     arr = np.array(img.convert("RGB"))
-    for d in detections:
-        cands = clip_candidates(d["label"])
-        if not cands or d.get("mask") is None or d.get("position_label"):
-            continue
-        canvas = _cutout_on_white(arr, d["mask"])
-        if canvas is None:
-            continue
+
+    def clip_probs(canvas: Image.Image, cands) -> Any:
         with _inference_lock:
             v = model.encode(canvas, normalize_embeddings=True)
             text = model.encode(
@@ -1806,8 +1824,20 @@ def relabel_with_clip(img: Image.Image, detections: list[dict]) -> None:
         text /= np.linalg.norm(text, axis=1, keepdims=True)
         logits = 100 * text @ v
         probs = np.exp(logits - logits.max())
-        probs /= probs.sum()
-        new = clip_verdict(d["label"], cands, probs)
+        return probs / probs.sum()
+
+    for d in detections:
+        is_armchair = d["label"] == "armchair"
+        cands = clip_candidates(d["label"])
+        if not (cands or is_armchair) or d.get("mask") is None or d.get("position_label"):
+            continue
+        canvas = _cutout_on_white(arr, d["mask"])
+        if canvas is None:
+            continue
+        if is_armchair:
+            new = chair_verdict(clip_probs(canvas, _ARMCHAIR_OR_CHAIR)) or d["label"]
+        else:
+            new = clip_verdict(d["label"], cands, clip_probs(canvas, cands))
         if new != d["label"]:
             d["dino_label"] = d["label"]
             d["label"] = new
