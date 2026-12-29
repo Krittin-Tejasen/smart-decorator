@@ -468,66 +468,19 @@ def measure_furniture(
         top_depth_m = float(depth[top_dv, top_du])
         use_top_depth = top_depth_m > _MIN_VALID_DEPTH_M and top_depth_m < ref_floor_depth
 
-        if use_top_depth:
-            P_top_3d = unproject_pixel(
-                ref_u_cam, ref_v_top_cam, top_depth_m, intrinsics, extrinsics,
-            )
-            h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
-            h_method = "lidar_top"
-        else:
-            # LiDAR couldn't read the furniture's top surface.  Instead, use the
-            # known camera height to constrain the top pixel's 3-D position:
-            #
-            #   The top of a rectangular piece of furniture sits directly above
-            #   its base (same X,Z as P_bot).  Cast the ray from the camera
-            #   through the top pixel and find the t where it passes through
-            #   X = P_bot.x and Z = P_bot.z — that gives the furniture height.
-            #
-            #   P_top = cam_pos + t × d_world
-            #   constraint: P_top.x ≈ P_bot.x  and  P_top.z ≈ P_bot.z
-            d_cam = np.array([
-                (ref_u_cam - cx) / fx,
-                (ref_v_top_cam - cy) / fy,
-                -1.0,
-            ])
-            m_ext = np.array(extrinsics, dtype=np.float64).reshape(4, 4, order="F")
-            d_world = m_ext[:3, :3] @ d_cam  # rotation only
-
-            # Solve for t using the more numerically stable component (X or Z)
-            dx = float(P_bot_3d[0]) - cam_pos[0]
-            dz = float(P_bot_3d[2]) - cam_pos[2]
-            t_cand: float | None = None
-            if abs(d_world[0]) > abs(d_world[2]) and abs(d_world[0]) > 1e-6:
-                t_cand = dx / d_world[0]
-            elif abs(d_world[2]) > 1e-6:
-                t_cand = dz / d_world[2]
-
-            if t_cand is not None and t_cand > 0.1:
-                h_cam = cam_pos[1] + t_cand * d_world[1] - float(P_bot_3d[1])
-                if 0.01 < h_cam < 6.0:
-                    h = h_cam
-                    h_method = "cam_height"
-                else:
-                    # Geometric result is physically impossible — fall back to
-                    # the floor-depth projection (original method)
-                    P_top_3d = unproject_pixel(
-                        ref_u_cam, ref_v_top_cam, ref_floor_depth, intrinsics, extrinsics,
-                    )
-                    h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
-                    h_method = "floor_depth_fallback"
-            else:
-                P_top_3d = unproject_pixel(
-                    ref_u_cam, ref_v_top_cam, ref_floor_depth, intrinsics, extrinsics,
-                )
-                h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
-                h_method = "floor_depth_fallback"
+        P_top_3d = unproject_pixel(
+            ref_u_cam, ref_v_top_cam,
+            top_depth_m if use_top_depth else ref_floor_depth,
+            intrinsics, extrinsics,
+        )
+        h = abs(float(P_top_3d[1]) - float(P_bot_3d[1]))
 
         print(f"  [height ref_idx={ref_idx}] mask_col={ref_col} "
               f"floor_depth={ref_floor_depth:.3f}m "
-              f"top_depth={top_depth_m:.3f}m use_top_depth={use_top_depth} h_method={h_method} "
+              f"top_depth={top_depth_m:.3f}m use_top_depth={use_top_depth} "
               f"bot_px=({ref_u_cam:.1f},{ref_v_bot_cam:.1f}) "
               f"top_px=({ref_u_cam:.1f},{ref_v_top_cam:.1f}) "
-              f"P_bot_y={P_bot_3d[1]:.4f}m "
+              f"P_bot_y={P_bot_3d[1]:.4f}m P_top_y={P_top_3d[1]:.4f}m "
               f"h={h:.4f}m {'ACCEPTED' if h > 0.01 else 'DISCARDED (degenerate)'}")
 
         if h > 0.01:  # discard degenerate estimates
