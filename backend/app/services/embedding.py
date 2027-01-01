@@ -41,6 +41,20 @@ def _flatten_to_white(image: Image.Image) -> Image.Image:
     return background
 
 
+def pad_to_square(image: Image.Image) -> Image.Image:
+    """Centre the picture on a white square, without stretching it.
+
+    CLIP only takes square input and centre-crops anything else, so a wide or
+    tall cut-out loses its ends. Only search queries use this: catalog vectors
+    are made with encode_image and must stay as they are.
+    """
+    flat = _flatten_to_white(image)
+    side = max(flat.size)
+    canvas = Image.new("RGB", (side, side), (255, 255, 255))
+    canvas.paste(flat, ((side - flat.width) // 2, (side - flat.height) // 2))
+    return canvas
+
+
 def encode_image(image: Image.Image) -> list[float]:
     prepared = _flatten_to_white(image)
     return get_model().encode(prepared).tolist()
