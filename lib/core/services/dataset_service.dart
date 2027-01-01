@@ -40,7 +40,7 @@ class DatasetService {
       'timestamp': now.toIso8601String(),
       'mode': mode,
       'scan': scanSummary,
-      ? 'ar_capture': arCaptureJson,
+      ...?(arCaptureJson == null ? null : {'ar_capture': arCaptureJson}),
       'furniture': furnitureJson,
     };
 
