@@ -51,19 +51,11 @@ def _get_pipeline() -> "Pipeline":
     return _pipe
 
 
-def estimate_depth(
+def predict_depth(
     image_bytes: bytes,
     target_size: int = 640,
-) -> tuple[str, float, float]:
-    """Run monocular depth estimation on a room photo.
-
-    Returns (depth_png_b64, depth_min_m, depth_max_m) using the same encoding
-    as the iOS LiDAR pipeline: pixel = (1 - (d - min) / range) * 255, so
-    closer pixels are brighter and 0 marks invalid/missing depth.
-
-    ``target_size`` caps the longer side before inference for speed; the
-    output depth map is resized back to the original image dimensions.
-    """
+) -> tuple[np.ndarray, tuple[int, int]]:
+    """(depth in metres at inference size, original (width, height))."""
     original = Image.open(BytesIO(image_bytes)).convert("RGB")
     orig_w, orig_h = original.size
 
@@ -89,6 +81,24 @@ def estimate_depth(
     print(f"[depth_est] orig={orig_w}x{orig_h} infer={infer_w}x{infer_h} "
           f"scale={scale:.3f} elapsed={elapsed:.2f}s "
           f"raw_output_shape={depth_arr.shape}")
+
+    return depth_arr, (orig_w, orig_h)
+
+
+def estimate_depth(
+    image_bytes: bytes,
+    target_size: int = 640,
+) -> tuple[str, float, float]:
+    """Run monocular depth estimation on a room photo.
+
+    Returns (depth_png_b64, depth_min_m, depth_max_m) using the same encoding
+    as the iOS LiDAR pipeline: pixel = (1 - (d - min) / range) * 255, so
+    closer pixels are brighter and 0 marks invalid/missing depth.
+
+    ``target_size`` caps the longer side before inference for speed; the
+    output depth map is resized back to the original image dimensions.
+    """
+    depth_arr, (orig_w, orig_h) = predict_depth(image_bytes, target_size)
 
     # Resize back to original dimensions so masks from the full-res segmentation
     # align correctly when spatial_measurement.py scales pixel coordinates.

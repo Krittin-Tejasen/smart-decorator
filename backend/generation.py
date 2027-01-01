@@ -36,6 +36,7 @@ from spatial_measurement import (
     calibrate_to_scan,
     measure_furniture,
     measure_furniture_monocular,
+    monocular_scene,
     scan_floor_level,
 )
 
@@ -985,24 +986,18 @@ async def run_generate_room(
         elif has_floor_plan_data:
             depth_source = "estimated"
             try:
-                from depth_estimation import estimate_depth
+                from depth_estimation import predict_depth
                 progress("segment", "Estimating depth from photo", 0.95)
-                # Run depth on the GENERATED image (gen_bytes), not the original
-                # upload (image_bytes).  The masks come from the generated image, so
-                # the depth must describe the same scene — using the original photo's
-                # depth reads wall/floor depths at spots where the AI placed new
-                # furniture, producing systematically oversized measurements.
-                est_png_b64, est_min_m, est_max_m = await asyncio.get_event_loop().run_in_executor(
-                    None, estimate_depth, gen_bytes
+                # Depth of the image the masks came from (the generated one,
+                # unless direct_segment), so both describe the same scene.
+                depth, _ = await asyncio.get_event_loop().run_in_executor(
+                    None, predict_depth, gen_bytes
                 )
-                plan_points = json.loads(floor_plan_points)
+                scene = monocular_scene(depth)
                 for item in seg_result.items:
                     dims = measure_furniture_monocular(
                         mask_png_b64=item.mask_image.split(",", 1)[-1],
-                        depth_map_png_b64=est_png_b64,
-                        depth_min_m=est_min_m,
-                        depth_max_m=est_max_m,
-                        floor_plan_points=plan_points,
+                        scene=scene,
                         room_height_m=room_height_m,
                         label=item.label,
                     )

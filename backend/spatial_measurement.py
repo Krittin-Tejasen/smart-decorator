@@ -512,153 +512,121 @@ def _estimate_intrinsics(image_w: int, image_h: int) -> list[float]:
     return [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
 
 
+# The metric indoor model reads photos from the test iPhone too far away by this
+# factor (model depth / LiDAR depth, median over scans 5, 6, 8 and 9). Measured
+# in one room with one phone: re-measure before trusting it elsewhere.
+_MONO_DEPTH_SCALE = 1.0 / 1.23
+_MONO_GRID = 640  # long side of the point grid
+# Depth changes faster than this (per pixel, relative to depth) on the smeared
+# rim between an item and what is behind it.
+_MONO_MAX_DEPTH_GRADIENT = 0.02
+_MONO_FLOOR_MAX_TILT_DEG = 55.0
+
+
+def _fit_floor(points: np.ndarray) -> tuple[np.ndarray, float] | None:
+    """(unit up vector, offset) of the floor in camera coordinates (x right,
+    y up, z back): the large level-ish plane with little beneath it. None when
+    the photo shows no usable floor."""
+    sample = points[points.shape[0] // 3 :: 4, ::4].reshape(-1, 3)
+    rng = np.random.default_rng(0)  # same photo, same answer
+    min_up = math.cos(math.radians(_MONO_FLOOR_MAX_TILT_DEG))
+    best_score, best_inliers = 0, None
+    for _ in range(400):
+        a, b, c = sample[rng.choice(len(sample), 3, replace=False)]
+        normal = np.cross(b - a, c - a)
+        length = np.linalg.norm(normal)
+        if length < 1e-9:
+            continue
+        normal /= length if normal[1] >= 0 else -length
+        offset = normal @ a
+        if normal[1] < min_up or offset > -0.5:  # floor is well below the camera
+            continue
+        distance = sample @ normal - offset
+        inliers = np.abs(distance) < 0.04
+        score = int(inliers.sum()) - 2 * int((distance < -0.08).sum())
+        if score > best_score:
+            best_score, best_inliers = score, inliers
+    if best_inliers is None or best_inliers.sum() < 0.03 * len(sample):
+        return None
+    floor = sample[best_inliers]
+    centre = floor.mean(axis=0)
+    up = np.linalg.svd(floor - centre, full_matrices=False)[2][2]
+    if up[1] < 0:
+        up = -up
+    return up, float(up @ centre)
+
+
+def monocular_scene(depth_m: np.ndarray) -> tuple[np.ndarray, float, np.ndarray] | None:
+    """Turns a model depth map (metres) into (points, floor height, relative
+    depth gradient), with +y up. Computed once per photo."""
+    k = _MONO_GRID / max(depth_m.shape)
+    size = (round(depth_m.shape[1] * k), round(depth_m.shape[0] * k))
+    depth = np.asarray(Image.fromarray(depth_m.astype(np.float32)).resize(size, Image.BILINEAR))
+    depth = depth * _MONO_DEPTH_SCALE
+    h, w = depth.shape
+    intrinsics = _estimate_intrinsics(max(w, h), min(w, h))
+    focal = intrinsics[0]  # from the long side, so portrait photos work too
+    u, v = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
+    points = np.stack([(u - w / 2) / focal * depth, (h / 2 - v) / focal * depth, -depth], axis=-1)
+    floor = _fit_floor(points)
+    if floor is None:
+        return None
+    up, floor_y = floor
+    right = np.array([1.0, 0.0, 0.0]) - up[0] * up
+    right /= np.linalg.norm(right)
+    level = points @ np.stack([right, up, np.cross(right, up)]).T
+    gy, gx = np.gradient(depth)
+    return level, floor_y, np.hypot(gx, gy) / np.maximum(depth, _MIN_VALID_DEPTH_M)
+
+
 def measure_furniture_monocular(
     mask_png_b64: str,
-    depth_map_png_b64: str,
-    depth_min_m: float,
-    depth_max_m: float,
-    floor_plan_points: list[dict[str, Any]],
+    scene: tuple[np.ndarray, float, np.ndarray] | None,
     room_height_m: float | None = None,
     label: str = "",
 ) -> dict[str, float] | None:
-    """Estimate furniture dimensions from a monocular metric depth map.
-
-    Compared with measure_furniture() (the LiDAR path), this uses:
-      • Pinhole formula directly in camera space (no extrinsics needed — the
-        camera orientation is unknown for an uploaded photo).
-      • Width and height via angular size × depth — accurate to ~15% assuming
-        a roughly frontal view of the furniture.
-      • Furniture depth (near-to-far) from the depth variance inside the mask —
-        less reliable; treated as a secondary dimension.
-
-    ``room_height_m`` is used as a sanity-clamp: if the computed height exceeds
-    the known ceiling height, it's clamped to that value.
-
-    Returns None when fewer than _MIN_VALID_SAMPLES survive the depth filter,
-    matching the behaviour of the LiDAR path.
-    """
+    """Furniture size from one photo, no scan pose or LiDAR. Same geometry as
+    measure_furniture(), with camera tilt and floor read from the model depth
+    (see monocular_scene) and an assumed field of view."""
+    if scene is None:
+        print("[sizing/mono] -> None: no floor visible in the photo")
+        return None
+    points, floor_y, gradient = scene
+    h, w = gradient.shape
     mask = decode_mask_png(mask_png_b64)
-    depth = decode_depth_png(depth_map_png_b64, depth_min_m, depth_max_m)
-
-    mh, mw = mask.shape
-    dh, dw = depth.shape
-    valid_depth_px = int(np.count_nonzero(depth > _MIN_VALID_DEPTH_M))
-    print(f"[sizing/mono] mask={mw}x{mh} depth_map={dw}x{dh} "
-          f"depth_range=[{depth_min_m:.2f},{depth_max_m:.2f}]m "
-          f"valid_depth_px={valid_depth_px}/{depth.size}")
-    if mw == 0 or mh == 0 or dw == 0 or dh == 0:
-        print("[sizing/mono] -> None: empty mask or depth map")
+    if not mask.any():
         return None
-
-    intrinsics = _estimate_intrinsics(mw, mh)
-    fx, fy, cx, cy = intrinsics[0], intrinsics[4], intrinsics[2], intrinsics[5]
-    print(f"[sizing/mono] assumed_hfov={_DEFAULT_HFOV_DEG}° -> "
-          f"intrinsics: fx={fx:.1f} fy={fy:.1f} cx={cx:.1f} cy={cy:.1f}")
-
-    # Sample depth at mask pixels (scaled to depth map resolution)
-    mask_rows, mask_cols = np.where(mask)
-    if mask_rows.size == 0:
-        print("[sizing/mono] -> None: mask is entirely empty (no True pixels)")
+    if np.any(mask, axis=0).sum() / mask.shape[1] > _MAX_MASK_WIDTH_FRACTION:
         return None
-
-    print(f"[sizing/mono] mask_pixel_count={mask_rows.size} "
-          f"col_span=[{int(mask_cols.min())},{int(mask_cols.max())}] "
-          f"row_span=[{int(mask_rows.min())},{int(mask_rows.max())}]")
-
-    step = max(1, mask_rows.size // 256)
-    sampled_rows = mask_rows[::step]
-    sampled_cols = mask_cols[::step]
-
-    dv = np.clip((sampled_rows / mh * dh).astype(int), 0, dh - 1)
-    du = np.clip((sampled_cols / mw * dw).astype(int), 0, dw - 1)
-    depths = depth[dv, du]
-
-    valid = depths > _MIN_VALID_DEPTH_M
-    if valid.sum() < _MIN_VALID_SAMPLES:
-        print(f"[sizing/mono] -> None: only {int(valid.sum())} valid depth samples "
-              f"in the mask (need {_MIN_VALID_SAMPLES}), out of {depths.size} sampled pixels")
+    small = np.asarray(
+        Image.fromarray(mask.astype(np.uint8) * 255).resize((w, h), Image.BOX)
+    ) > 127
+    inner = small.copy()
+    inner[1:] &= small[:-1]
+    inner[:-1] &= small[1:]
+    inner[:, 1:] &= small[:, :-1]
+    inner[:, :-1] &= small[:, 1:]
+    if np.count_nonzero(inner) >= 50:
+        small = inner
+    smooth = small & (gradient < _MONO_MAX_DEPTH_GRADIENT)
+    if np.count_nonzero(smooth) >= 50:
+        small = smooth
+    item = points[small]
+    if len(item) < _MIN_VALID_SAMPLES:
         return None
+    item = _largest_cluster(item)
 
-    valid_depths = depths[valid]
-    valid_cols = sampled_cols[valid].astype(float)
-    valid_rows = sampled_rows[valid].astype(float)
-
-    # Median depth of the item — more robust than mean for partially-occluded masks
-    median_depth = float(np.median(valid_depths))
-    print(f"[sizing/mono] valid_samples={int(valid.sum())} "
-          f"depth_in_mask: min={valid_depths.min():.3f}m max={valid_depths.max():.3f}m "
-          f"mean={valid_depths.mean():.3f}m median={median_depth:.3f}m")
-
-    # Width: angular span of the mask's column extent at median depth
-    col_min = float(valid_cols.min())
-    col_max = float(valid_cols.max())
-    width_m = abs((col_max - col_min) / fx * median_depth)
-    print(f"[sizing/mono] width: col_span=[{col_min:.0f},{col_max:.0f}] "
-          f"pixel_width={col_max-col_min:.0f}px "
-          f"= ({col_max-col_min:.1f} / {fx:.1f}) * {median_depth:.3f}m = {width_m:.3f}m")
-
-    # Height: angular span of the mask's row extent at median depth
-    row_min = float(valid_rows.min())
-    row_max = float(valid_rows.max())
-    height_m = abs((row_max - row_min) / fy * median_depth)
-    height_clamped = room_height_m is not None and room_height_m > 0 and height_m > room_height_m
-    if height_clamped:
-        height_m = room_height_m
-    print(f"[sizing/mono] height: row_span=[{row_min:.0f},{row_max:.0f}] "
-          f"pixel_height={row_max-row_min:.0f}px "
-          f"= ({row_max-row_min:.1f} / {fy:.1f}) * {median_depth:.3f}m = {height_m:.3f}m"
-          f"{' (clamped to room_height)' if height_clamped else ''}")
-
-    # Furniture depth (near-to-far): depth range inside the mask. This is noisy
-    # for monocular depth, so we use the IQR (25th–75th percentile) to suppress
-    # outliers, then multiply by a small scale factor to compensate for the
-    # known tendency of monocular models to under-estimate thin extents.
-    p25, p75 = float(np.percentile(valid_depths, 25)), float(np.percentile(valid_depths, 75))
-    iqr = abs(p75 - p25)
-    furniture_depth_m = max(iqr * 1.5, 0.01)
-    print(f"[sizing/mono] furniture_depth: depth_IQR=[{p25:.3f}m,{p75:.3f}m] "
-          f"iqr={iqr:.3f}m * 1.5 = {iqr*1.5:.3f}m -> depth={furniture_depth_m:.3f}m")
-
-    if _DEBUG:
-        ts = _ts()
-        dbg = {
-            "path": "monocular",
-            "label": label,
-            "mask_shape": [mw, mh], "depth_shape": [dw, dh],
-            "depth_range_m": [depth_min_m, depth_max_m],
-            "assumed_hfov_deg": _DEFAULT_HFOV_DEG,
-            "intrinsics_fxfycxcy": [fx, fy, cx, cy],
-            "mask_pixel_count": int(mask_rows.size),
-            "valid_sample_count": int(valid.sum()),
-            "depth_in_mask": {
-                "min": round(float(valid_depths.min()), 4),
-                "max": round(float(valid_depths.max()), 4),
-                "mean": round(float(valid_depths.mean()), 4),
-                "median": round(median_depth, 4),
-                "p25": round(p25, 4), "p75": round(p75, 4),
-            },
-            "col_span": [round(col_min, 1), round(col_max, 1)],
-            "row_span": [round(row_min, 1), round(row_max, 1)],
-            "result": {"width_m": round(width_m, 3), "depth_m": round(furniture_depth_m, 3), "height_m": round(height_m, 3)},
-        }
-        safe = re.sub(r"[^\w]+", "_", label).strip("_") or "item"
-        json_path = os.path.join(_dbg_dir(), f"{ts}_{safe}_mono.json")
-        with open(json_path, "w") as f:
-            json.dump(dbg, f, indent=2)
-        depth_path = _save_depth_png(depth, f"{ts}_{safe}_mono_depth")
-        mask_path = _save_mask_png(mask, f"{ts}_{safe}_mono_mask")
-        # Sample pixels in depth-space for overlay
-        dbg_px = list(zip(du[valid].tolist(), dv[valid].tolist()))
-        composite_path = _save_composite(depth, mask, dbg_px[::max(1, len(dbg_px)//200)], f"{ts}_{safe}_mono_composite")
-        print(f"[debug] saved: {json_path}")
-        print(f"[debug] saved: {depth_path}")
-        print(f"[debug] saved: {mask_path}")
-        print(f"[debug] saved: {composite_path}")
-
-    print(f"[sizing/mono] -> OK: {int(valid.sum())} samples, "
-          f"W={width_m:.2f}m D={furniture_depth_m:.2f}m H={height_m:.2f}m")
+    bottom_y, top_y = np.percentile(item[:, 1], [1, 99])
+    base_y = bottom_y if label.strip().lower() in _OFF_FLOOR_LABELS else floor_y
+    height_m = float(top_y - base_y)
+    if room_height_m:
+        height_m = min(height_m, room_height_m)
+    width_m, depth_m_out, _ = _footprint(item[:, [0, 2]], np.array([1.0, 0.0]))
+    if height_m < 0.15 or width_m < 0.05 or depth_m_out < 0.05:
+        return None
+    print(f"[sizing/mono] {label}: W={width_m:.2f}m D={depth_m_out:.2f}m H={height_m:.2f}m")
     return {
         "width_m": round(width_m, 3),
-        "depth_m": round(furniture_depth_m, 3),
+        "depth_m": round(depth_m_out, 3),
         "height_m": round(height_m, 3),
     }
