@@ -638,7 +638,7 @@ class _ScanSummaryCard extends StatelessWidget {
                 width: 80,
                 height: 80,
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceVariant,
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: const Icon(Icons.image_not_supported_outlined),
@@ -694,34 +694,40 @@ class _ModeToggle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        RadioListTile<bool>(
-          value: false,
-          groupValue: simulateUpload,
-          onChanged: hasSpatial ? (_) => onChanged(false) : null,
-          title: const Text('LiDAR mode'),
-          subtitle: Text(
-            hasSpatial
-                ? 'Uses real depth map + camera pose from the scan'
-                : 'Not available — requires a photo captured during scan',
+    return RadioGroup<bool>(
+      groupValue: simulateUpload,
+      onChanged: (value) {
+        if (value == false && hasSpatial) {
+          onChanged(false);
+        } else if (value == true && hasScan) {
+          onChanged(true);
+        }
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          RadioListTile<bool>(
+            value: false,
+            title: const Text('LiDAR mode'),
+            subtitle: Text(
+              hasSpatial
+                  ? 'Uses real depth map + camera pose from the scan'
+                  : 'Not available — requires a photo captured during scan',
+            ),
+            contentPadding: EdgeInsets.zero,
           ),
-          contentPadding: EdgeInsets.zero,
-        ),
-        RadioListTile<bool>(
-          value: true,
-          groupValue: simulateUpload,
-          onChanged: hasScan ? (_) => onChanged(true) : null,
-          title: const Text('Upload simulation'),
-          subtitle: Text(
-            hasScan
-                ? 'Strips extrinsics/depth map, uses monocular depth + floor plan'
-                : 'Not available — requires scan data (floor plan + height)',
+          RadioListTile<bool>(
+            value: true,
+            title: const Text('Upload simulation'),
+            subtitle: Text(
+              hasScan
+                  ? 'Strips extrinsics/depth map, uses monocular depth + floor plan'
+                  : 'Not available — requires scan data (floor plan + height)',
+            ),
+            contentPadding: EdgeInsets.zero,
           ),
-          contentPadding: EdgeInsets.zero,
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
