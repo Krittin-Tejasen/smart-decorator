@@ -296,9 +296,8 @@ class AppStateNotifier
     final hasSpatial = ar != null && ar.hasDepth && rawFloorPlan != null;
     final hasFloorPlan = !hasSpatial && rawFloorPlan != null;
 
-    final parsedFloorPlan = rawFloorPlan != null
-        ? rawFloorPlan.map((p) => Map<String, dynamic>.from(p as Map)).toList()
-        : null;
+    final parsedFloorPlan =
+        rawFloorPlan?.map((p) => Map<String, dynamic>.from(p as Map)).toList();
 
     final request = GenerateRoomRequest(
       roomType: state.selectedRoomType!.id,
