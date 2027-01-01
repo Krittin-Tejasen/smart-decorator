@@ -97,7 +97,11 @@ def fetch_products_by_ids(unique_ids: list[str]) -> dict[str, dict[str, Any]]:
     if not unique_ids:
         return {}
     client = get_supabase_client()
-    response = (
-        client.table(TABLE_NAME).select(CARD_COLUMNS).in_("unique_id", list(unique_ids)).execute()
-    )
-    return {str(row["unique_id"]): row for row in response.data or []}
+    ids = list(unique_ids)
+    found: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(ids), 100):  # the ids travel in the URL
+        response = (
+            client.table(TABLE_NAME).select(CARD_COLUMNS).in_("unique_id", ids[start : start + 100]).execute()
+        )
+        found.update({str(row["unique_id"]): row for row in response.data or []})
+    return found

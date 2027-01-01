@@ -1,6 +1,6 @@
 {
   "path": "lidar",
-  "label": "armchair",
+  "label": "office chair",
   "mask_shape": [
     1920,
     1440
@@ -41,15 +41,15 @@
     2.752354,
     1.0
   ],
-  "point_count": 611,
+  "point_count": 1895,
   "camera_y": 0.2354,
   "floor_y": -1.115,
-  "bottom_y": -1.1484,
-  "top_y": -0.4378,
-  "rotation_angle_deg": 36.0,
+  "bottom_y": -1.1153,
+  "top_y": -0.2764,
+  "rotation_angle_deg": 35.0,
   "result": {
-    "width_m": 0.855,
-    "depth_m": 0.432,
-    "height_m": 0.677
+    "width_m": 0.465,
+    "depth_m": 0.524,
+    "height_m": 0.839
   }
 }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../core/models/ar_capture_state.dart';
 import '../../../core/services/ai_generation_service.dart';
@@ -738,6 +739,7 @@ class _FurnitureResultTile extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
+        onTap: () => context.push('/furniture-matches', extra: item),
         leading: item.cropImage.isNotEmpty
             ? ClipRRect(
                 borderRadius: BorderRadius.circular(6),

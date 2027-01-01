@@ -250,7 +250,7 @@ void main() {
       await tapCard(tester, 'Sofa');
 
       expect(find.byKey(const ValueKey('detected-dimensions')), findsOneWidget);
-      expect(find.text('W 1.20 m · D 1.60 m · H 75 cm'), findsOneWidget);
+      expect(find.text('W 120 × D 160 × H 75 cm'), findsOneWidget);
     });
 
     testWidgets('nothing is shown when the scan had no size for this item', (tester) async {
@@ -263,12 +263,12 @@ void main() {
       expect(find.byKey(const ValueKey('detected-dimensions')), findsNothing);
     });
 
-    test('describeDimensions switches to centimetres under a metre', () {
+    test('describeDimensions is in centimetres, like the product cards', () {
       final small = FurnitureDimensions(widthM: 0.3, depthM: 0.25, heightM: 0.75);
       final large = FurnitureDimensions(widthM: 1.5, depthM: 1.5, heightM: 2.1);
 
-      expect(describeDimensions(small), 'W 30 cm · D 25 cm · H 75 cm');
-      expect(describeDimensions(large), 'W 1.50 m · D 1.50 m · H 2.10 m');
+      expect(describeDimensions(small), 'W 30 × D 25 × H 75 cm');
+      expect(describeDimensions(large), 'W 150 × D 150 × H 210 cm');
     });
   });
 
@@ -519,7 +519,8 @@ void main() {
       expect(switchOf(tester, 'use-colour').onChanged, isNull);
       expect(switchOf(tester, 'use-material').onChanged, isNull);
       expect(switchOf(tester, 'use-colour').value, isFalse);
-      expect(find.text('Not available for this item'), findsNWidgets(2));
+      expect(switchOf(tester, 'use-size').onChanged, isNull);  // no size either
+      expect(find.text('Not available for this item'), findsNWidgets(3));
     });
 
     testWidgets('colour is available without a material guess, and not the other way round', (tester) async {

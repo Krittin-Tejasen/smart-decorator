@@ -1,6 +1,6 @@
 {
   "path": "lidar",
-  "label": "armchair",
+  "label": "office chair",
   "mask_shape": [
     1920,
     1440

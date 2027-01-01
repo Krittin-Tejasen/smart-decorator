@@ -267,6 +267,7 @@ class FurnitureDimensions(BaseModel):
     width_m: float
     depth_m: float
     height_m: float
+    source: str | None = None  # "lidar", "lidar+model", "roomplan" or "monocular"
 
 
 class FurnitureItem(BaseModel):

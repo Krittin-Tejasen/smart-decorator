@@ -956,7 +956,8 @@ async def run_generate_room(
                         h = _stats.median(o["hh"] * 2 for o in rp_matches)
                         d = _stats.median(o["hd"] * 2 for o in rp_matches)
                         item.dimensions_m = FurnitureDimensions(
-                            width_m=round(w, 3), height_m=round(h, 3), depth_m=round(d, 3)
+                            width_m=round(w, 3), height_m=round(h, 3), depth_m=round(d, 3),
+                            source="roomplan",
                         )
                         print(f"[sizing/roomplan] {item.label}: "
                               f"W={w:.3f}m H={h:.3f}m D={d:.3f}m "
@@ -975,7 +976,7 @@ async def run_generate_room(
                         label=item.label,
                     )
                     if dims is not None:
-                        item.dimensions_m = FurnitureDimensions(**dims)
+                        item.dimensions_m = FurnitureDimensions(**dims, source=depth_source)
             except Exception as exc:
                 # Never let a sizing bug break the generation response —
                 # items just keep dimensions_m=None, same as today.
@@ -1006,7 +1007,7 @@ async def run_generate_room(
                         label=item.label,
                     )
                     if dims is not None:
-                        item.dimensions_m = FurnitureDimensions(**dims)
+                        item.dimensions_m = FurnitureDimensions(**dims, source="monocular")
             except Exception as exc:
                 print(f"Furniture size estimation (monocular) failed: {exc}")
 

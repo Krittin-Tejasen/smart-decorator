@@ -30,17 +30,27 @@ class FurnitureDimensions {
   final double depthM;
   final double heightM;
 
+  /// "lidar", "lidar+model", "roomplan" or "monocular".
+  final String? source;
+
   FurnitureDimensions({
     required this.widthM,
     required this.depthM,
     required this.heightM,
+    this.source,
   });
+
+  /// Whether the size is good enough to hide products by. The monocular
+  /// estimate (no LiDAR) is far too rough for that.
+  bool get canFilterProducts =>
+      source != null && source != 'monocular' && widthM > 0 && depthM > 0 && heightM > 0;
 
   factory FurnitureDimensions.fromJson(Map<String, dynamic> json) {
     return FurnitureDimensions(
       widthM: (json['width_m'] as num?)?.toDouble() ?? 0,
       depthM: (json['depth_m'] as num?)?.toDouble() ?? 0,
       heightM: (json['height_m'] as num?)?.toDouble() ?? 0,
+      source: json['source'] as String?,
     );
   }
 }

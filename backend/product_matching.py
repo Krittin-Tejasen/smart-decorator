@@ -10,7 +10,8 @@ Pipeline (choices follow pinecone-evaluation/EVALUATION_REPORT_EXPANDED_TH.md):
                  ─► Pinecone query, filtered by furniture_type (+ price range)
                  ─► catalog rows from Supabase ─► one card per product
                     (collapse rows that share an image id)
-                 ─► size as a soft re-rank, never a hard filter
+                 ─► size: keep products within ±15% of the measured item,
+                    or the closest ones when none is
                  ─► drop matches below MATCH_MIN_SCORE ─► drop dead links
 
 - Filtering by type raised Hit@5 from 53.5% to 68.0% on room-like queries, so
@@ -55,6 +56,12 @@ _CANDIDATE_POOL = 60
 # _SIZE_PENALTY_MAX of the ranking score (cosine scores are ~0.6–1.0).
 _SIZE_TOLERANCE = 0.20
 _SIZE_PENALTY_MAX = 0.10
+
+# The app's Size filter: a product fits when every size it lists is within this
+# share of the item's measured size.
+_SIZE_FIT_TOLERANCE = 0.15
+# Most candidates are the wrong size, so fetch many more when filtering by it.
+_SIZED_CANDIDATE_POOL = 300
 
 # The same IKEA product appears once per country. Show the English listing
 # when there is one with (practically) the same score.
@@ -124,21 +131,52 @@ def size_penalty(target_width_cm: float | None, product_width_cm: Any) -> float:
     return _SIZE_PENALTY_MAX * min(excess, 1.0)
 
 
+def size_error(size_cm: tuple[float, float, float] | None, row: dict[str, Any]) -> float | None:
+    """Largest relative difference between a product and the item's measured
+    (width, depth, height). None when the product lists fewer than two sizes.
+
+    The two floor sizes are compared as short and long side, because the scan
+    and the catalog need not agree on which of them is the width."""
+    if not size_cm:
+        return None
+    width, depth, height = size_cm
+    listed = sorted(v for v in (_as_float(row.get("width_cm")), _as_float(row.get("depth_cm"))) if v)
+    tall = _as_float(row.get("height_cm"))
+    if len(listed) + bool(tall) < 2:
+        return None
+    errors = []
+    if len(listed) == 2:
+        errors += [abs(p - t) / t for p, t in zip(listed, sorted((width, depth)))]
+    elif listed:
+        errors.append(min(abs(listed[0] - t) / t for t in (width, depth)))
+    if tall:
+        errors.append(abs(tall - height) / height)
+    return max(errors)
+
+
 @dataclass
 class Candidate:
     row: dict[str, Any]
     score: float  # cosine similarity of the images, what the threshold applies to
     rank_score: float = field(init=False)
     target_width_cm: float | None = None
+    size_cm: tuple[float, float, float] | None = None
+    size_error: float | None = field(init=False)
+    fits_size: bool | None = field(init=False)  # None when size wasn't asked for
 
     def __post_init__(self) -> None:
         self.rank_score = self.score - size_penalty(self.target_width_cm, self.row.get("width_cm"))
+        self.size_error = size_error(self.size_cm, self.row)
+        self.fits_size = None if not self.size_cm else (
+            self.size_error is not None and self.size_error <= _SIZE_FIT_TOLERANCE
+        )
 
 
 def collapse_products(
     matches: list[dict[str, Any]],
     rows: dict[str, dict[str, Any]],
     target_width_cm: float | None = None,
+    size_cm: tuple[float, float, float] | None = None,
 ) -> list[Candidate]:
     """One candidate per product (image group), best ranking first.
 
@@ -149,7 +187,9 @@ def collapse_products(
         row = rows.get(str(match["id"]))
         if row is None:
             continue
-        candidate = Candidate(row=row, score=float(match["score"]), target_width_cm=target_width_cm)
+        candidate = Candidate(
+            row=row, score=float(match["score"]), target_width_cm=target_width_cm, size_cm=size_cm
+        )
         key = image_group_key(row.get("main_image"), row.get("sku"))
         current = best.get(key)
         if current is None or _better(candidate, current):
@@ -157,7 +197,18 @@ def collapse_products(
     return sorted(best.values(), key=lambda c: c.rank_score, reverse=True)
 
 
+def apply_size_filter(candidates: list[Candidate]) -> list[Candidate]:
+    """The candidates that fit; when none does, all of them, closest size first."""
+    fitting = [c for c in candidates if c.fits_size]
+    if fitting:
+        return fitting
+    return sorted(candidates, key=lambda c: (c.size_error is None, c.size_error or 0.0, -c.rank_score))
+
+
 def _better(a: Candidate, b: Candidate) -> bool:
+    # Sizes of one product can share a photo: keep the one that fits.
+    if bool(a.fits_size) != bool(b.fits_size):
+        return bool(a.fits_size)
     if round(a.score, 3) != round(b.score, 3):
         return a.score > b.score
     return _country_rank(a.row) < _country_rank(b.row)
@@ -208,6 +259,7 @@ def to_product_match(candidate: Candidate, link_ok: bool | None) -> dict[str, An
         "in_stock": bool(row.get("in_stock")),
         "url": row.get("url") or None,
         "country_code": row.get("country_code") or None,
+        "fits_size": candidate.fits_size,
         "score": round(candidate.score, 4),
         "confidence": confidence_of(candidate.score),
         "link_ok": link_ok,
@@ -278,6 +330,7 @@ def find_candidates(
     min_score: float | None = None,
     furniture_type: str | None = None,
     extra_filter: dict[str, Any] | None = None,
+    size_cm: tuple[float, float, float] | None = None,
 ) -> MatchResult:
     """Blocking part of a match (CLIP, Pinecone, Supabase); run it in a thread."""
     # Imported here so the app starts (and other endpoints work) even before
@@ -294,11 +347,15 @@ def find_candidates(
     levels = build_filter_ladder(furniture_type, min_price, max_price, in_stock_only, extra_filter)
     result = MatchResult(furniture_type, levels[-1].name, [], 0)
     for level in levels:
-        matches = query_similar(vector, top_k=_CANDIDATE_POOL, metadata_filter=level.filter, dedupe=False)
+        pool = _SIZED_CANDIDATE_POOL if size_cm else _CANDIDATE_POOL
+        matches = query_similar(vector, top_k=pool, metadata_filter=level.filter, dedupe=False)
         rows = fetch_products_by_ids([str(m["id"]) for m in matches])
-        collapsed = collapse_products(matches, rows, target_width_cm)
+        collapsed = collapse_products(matches, rows, target_width_cm, size_cm)
         passing = [c for c in collapsed if c.score >= threshold]
-        result = MatchResult(furniture_type, level.name, passing, len(collapsed) - len(passing))
+        below = len(collapsed) - len(passing)
+        if size_cm:
+            passing = apply_size_filter(passing)
+        result = MatchResult(furniture_type, level.name, passing, below)
         # Relax only when a level found nothing: two products of the right
         # type are better than five padded out with other types.
         if passing:
@@ -313,6 +370,9 @@ async def match_products(
     min_price: float | None = Form(None, ge=0),
     max_price: float | None = Form(None, ge=0),
     target_width_cm: float | None = Form(None, gt=0),
+    size_width_cm: float | None = Form(None, gt=0),
+    size_depth_cm: float | None = Form(None, gt=0),
+    size_height_cm: float | None = Form(None, gt=0, description="Send all three size_* fields when the Size filter is on."),
     in_stock_only: bool = Form(False),
     top_k: int = Form(5, ge=1, le=20),
     furniture_type: str | None = Form(None, description="A type the user picked; used instead of the one guessed from the label."),
@@ -348,6 +408,9 @@ async def match_products(
         parse_item_materials(materials) if materials is not None else None,
     )
 
+    sizes = (size_width_cm, size_depth_cm, size_height_cm)
+    size_cm = sizes if all(sizes) else None
+
     try:
         result = await asyncio.to_thread(
             find_candidates,
@@ -360,6 +423,7 @@ async def match_products(
             top_k=top_k,
             furniture_type=furniture_type,
             extra_filter=extra_filter or None,
+            size_cm=size_cm,
         )
     except RuntimeError as exc:  # missing PINECONE_API_KEY / SUPABASE_* on this machine
         raise HTTPException(status_code=503, detail=str(exc)) from exc
