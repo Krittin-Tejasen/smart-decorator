@@ -68,6 +68,10 @@ _MAX_MASK_WIDTH_FRACTION = 0.90
 # Depth values at or below this (metres) are treated as "no real sample" —
 # matches how the iOS encoder leaves unmeasured pixels at 0.
 _MIN_VALID_DEPTH_M = 0.05
+# LiDAR blurs an item's outline into what is behind it. Pixels where depth
+# changes faster than this (relative to depth, per pixel of a 640-wide map) are
+# dropped. Chosen on scans of one room.
+_LIDAR_MAX_DEPTH_GRADIENT = 0.04
 
 # Set DEBUG_SIZING=true in backend/.env (or env) to dump intermediate images
 # and verbose per-sample logs to backend/debug_sizing/.
@@ -425,6 +429,11 @@ def measure_furniture(
     inner[:, :-1] &= small[:, 1:]
     if np.count_nonzero(inner & valid) >= 50:
         small = inner
+    gy, gx = np.gradient(depth)
+    gradient = np.hypot(gx, gy) * (dw / 640) / np.maximum(depth, _MIN_VALID_DEPTH_M)
+    smooth = small & valid & (gradient < _LIDAR_MAX_DEPTH_GRADIENT)
+    if np.count_nonzero(smooth) >= 50:
+        small = smooth
 
     item = points[small & valid]
     if len(item) < _MIN_VALID_SAMPLES:
