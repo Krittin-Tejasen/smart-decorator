@@ -530,6 +530,17 @@ class SamMaskTests(unittest.TestCase):
         probs = [0.62 if c == "decoration" else (0.2 if c == "chandelier" else 0.01) for c in cands]
         self.assertEqual(seg.clip_verdict("chandelier", cands, probs), "chandelier")
 
+    def test_clip_names_a_desk_chair_dino_called_armchair(self):
+        # probs over ("armchair", "chair", "dining chair", "office chair"):
+        # the v2-key desk chair (generated-12) and office chair (generated-17)
+        self.assertEqual(seg.chair_verdict([0.20, 0.24, 0.53, 0.02]), "dining chair")
+        self.assertEqual(seg.chair_verdict([0.14, 0.21, 0.24, 0.42]), "office chair")
+
+    def test_clip_keeps_a_lounge_armchair(self):
+        # the closest armchair of the v2 key (generated-3): chair names sum 0.67
+        self.assertIsNone(seg.chair_verdict([0.33, 0.28, 0.34, 0.05]))
+        self.assertIsNone(seg.chair_verdict([0.90, 0.06, 0.02, 0.02]))
+
     def test_clip_leaves_labels_without_known_swaps_alone(self):
         for label in ("nightstand", "bed", "rug", "desk", "artwork"):
             self.assertIsNone(seg.clip_candidates(label))
