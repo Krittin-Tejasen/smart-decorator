@@ -34,6 +34,7 @@ from PIL import Image, ImageDraw
 from segmentation import FurnitureDimensions, run_segmentation
 from spatial_measurement import (
     calibrate_to_scan,
+    focal_from_exif,
     measure_furniture,
     measure_furniture_monocular,
     monocular_scene,
@@ -993,7 +994,9 @@ async def run_generate_room(
                 depth, _ = await asyncio.get_event_loop().run_in_executor(
                     None, predict_depth, gen_bytes
                 )
-                scene = monocular_scene(depth)
+                # The lens is in the original upload's EXIF; a generated
+                # image has none but keeps the same framing.
+                scene = monocular_scene(depth, focal_from_exif(image_bytes))
                 for item in seg_result.items:
                     dims = measure_furniture_monocular(
                         mask_png_b64=item.mask_image.split(",", 1)[-1],

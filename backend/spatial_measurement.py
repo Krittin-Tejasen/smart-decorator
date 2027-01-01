@@ -38,6 +38,7 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+import io
 import math
 import os
 import re
@@ -494,28 +495,31 @@ def measure_furniture(
 
 # ── Monocular-depth path ──────────────────────────────────────────────────────
 
-# Assumed horizontal field-of-view for an uploaded photo when no EXIF focal
-# length is available — 68° is typical for a modern smartphone wide camera.
-_DEFAULT_HFOV_DEG = 68.0
+# Focal lengths here are in units of the photo's long side. The default is a
+# 26 mm-equivalent lens (iPhone main camera), used when the photo says nothing.
+_DEFAULT_FOCAL = 0.751
+# The metric indoor model hardly notices the lens: it reads depth as if every
+# photo were taken with this focal length, so its depths are rescaled by
+# (photo's focal / this). Fitted against LiDAR on scans 5, 6, 8 and 9, and
+# checked on centre crops of them standing in for longer lenses.
+_MODEL_FOCAL = 0.927
 
 
-def _estimate_intrinsics(image_w: int, image_h: int) -> list[float]:
-    """Return a synthetic 3×3 row-major intrinsics matrix from image dimensions
-    and an assumed horizontal FOV. Good enough for furniture-size estimation
-    from monocular depth; actual FOV error of ±10° produces ~15% size error.
-    """
-    hfov_rad = math.radians(_DEFAULT_HFOV_DEG)
-    fx = (image_w / 2.0) / math.tan(hfov_rad / 2.0)
-    fy = fx  # assume square pixels
-    cx = image_w / 2.0
-    cy = image_h / 2.0
-    return [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
+def focal_from_exif(image_bytes: bytes) -> float | None:
+    """The photo's focal length from its 35 mm-equivalent EXIF tag (which
+    includes digital zoom), or None when the tag is missing."""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            equivalent = float(image.getexif().get_ifd(0x8769).get(0xA405) or 0)
+            width, height = image.size
+    except Exception:
+        return None
+    if equivalent <= 0:
+        return None
+    # 35 mm equivalence is by diagonal: 43.27 mm on a full-frame sensor.
+    return equivalent / 43.27 * math.hypot(width, height) / max(width, height)
 
 
-# The metric indoor model reads photos from the test iPhone too far away by this
-# factor (model depth / LiDAR depth, median over scans 5, 6, 8 and 9). Measured
-# in one room with one phone: re-measure before trusting it elsewhere.
-_MONO_DEPTH_SCALE = 1.0 / 1.23
 _MONO_GRID = 640  # long side of the point grid
 # Depth changes faster than this (per pixel, relative to depth) on the smeared
 # rim between an item and what is behind it.
@@ -556,18 +560,18 @@ def _fit_floor(points: np.ndarray) -> tuple[np.ndarray, float] | None:
     return up, float(up @ centre)
 
 
-def monocular_scene(depth_m: np.ndarray) -> tuple[np.ndarray, float, np.ndarray] | None:
+def monocular_scene(depth_m: np.ndarray, focal: float | None = None) -> tuple[np.ndarray, float, np.ndarray] | None:
     """Turns a model depth map (metres) into (points, floor height, relative
     depth gradient), with +y up. Computed once per photo."""
     k = _MONO_GRID / max(depth_m.shape)
     size = (round(depth_m.shape[1] * k), round(depth_m.shape[0] * k))
     depth = np.asarray(Image.fromarray(depth_m.astype(np.float32)).resize(size, Image.BILINEAR))
-    depth = depth * _MONO_DEPTH_SCALE
+    focal = focal or _DEFAULT_FOCAL
+    depth = depth * (focal / _MODEL_FOCAL)
     h, w = depth.shape
-    intrinsics = _estimate_intrinsics(max(w, h), min(w, h))
-    focal = intrinsics[0]  # from the long side, so portrait photos work too
+    focal_px = focal * max(w, h)  # long side, so portrait photos work too
     u, v = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
-    points = np.stack([(u - w / 2) / focal * depth, (h / 2 - v) / focal * depth, -depth], axis=-1)
+    points = np.stack([(u - w / 2) / focal_px * depth, (h / 2 - v) / focal_px * depth, -depth], axis=-1)
     floor = _fit_floor(points)
     if floor is None:
         return None
@@ -587,7 +591,7 @@ def measure_furniture_monocular(
 ) -> dict[str, float] | None:
     """Furniture size from one photo, no scan pose or LiDAR. Same geometry as
     measure_furniture(), with camera tilt and floor read from the model depth
-    (see monocular_scene) and an assumed field of view."""
+    (see monocular_scene) and the focal length from its EXIF."""
     if scene is None:
         print("[sizing/mono] -> None: no floor visible in the photo")
         return None

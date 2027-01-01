@@ -12,10 +12,10 @@ W, H = 640, 480
 BOX_LOW, BOX_HIGH = np.array([-0.5, 0.0, -2.9]), np.array([0.5, 0.75, -2.3])  # 100 x 60 x 75 cm
 
 
-def render(pitch_deg: float = 20.0, camera_height: float = 1.35):
+def render(pitch_deg: float = 20.0, camera_height: float = 1.35, focal_rel: float = sm._DEFAULT_FOCAL):
     """Model-like depth (metres, over-read as the real model does) and the box's
     mask, for a camera looking down at a box on the floor."""
-    focal = sm._estimate_intrinsics(W, H)[0]
+    focal = focal_rel * W
     u, v = np.meshgrid(np.arange(W) + 0.5, np.arange(H) + 0.5)
     rays = np.stack([(u - W / 2) / focal, (H / 2 - v) / focal, -np.ones_like(u)], axis=-1)
     p = math.radians(pitch_deg)
@@ -33,7 +33,7 @@ def render(pitch_deg: float = 20.0, camera_height: float = 1.35):
 
     buffer = io.BytesIO()
     Image.fromarray(hit.astype(np.uint8) * 255).save(buffer, format="PNG")
-    return depth / sm._MONO_DEPTH_SCALE, base64.b64encode(buffer.getvalue()).decode()
+    return depth * sm._MODEL_FOCAL / focal_rel, base64.b64encode(buffer.getvalue()).decode()
 
 
 class MonocularSizingTest(unittest.TestCase):
@@ -43,6 +43,20 @@ class MonocularSizingTest(unittest.TestCase):
         self.assertAlmostEqual(size["height_m"], 0.75, delta=0.04)
         self.assertAlmostEqual(size["width_m"], 1.0, delta=0.08)
         self.assertAlmostEqual(size["depth_m"], 0.6, delta=0.08)
+
+    def test_follows_the_lens_recorded_in_the_photo(self):
+        photo = Image.new("RGB", (W, H))
+        exif = photo.getexif()
+        exif.get_ifd(0x8769)[0xA405] = 52  # 2x the main camera
+        buffer = io.BytesIO()
+        photo.save(buffer, format="JPEG", exif=exif)
+        focal = sm.focal_from_exif(buffer.getvalue())
+        self.assertAlmostEqual(focal, 1.502, delta=0.01)
+
+        depth, mask = render(pitch_deg=35.0, camera_height=2.0, focal_rel=focal)
+        size = sm.measure_furniture_monocular(mask, sm.monocular_scene(depth, focal))
+        self.assertAlmostEqual(size["height_m"], 0.75, delta=0.05)
+        self.assertAlmostEqual(size["width_m"], 1.0, delta=0.1)
 
     def test_no_size_when_the_photo_shows_no_floor(self):
         _, mask = render()
