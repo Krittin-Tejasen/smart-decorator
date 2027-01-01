@@ -25,6 +25,7 @@ FurnitureItem furniture(
   bool crop = true,
   List<String> colors = const ['#725f4e', '#98826e'],
   FurnitureFeatures? features,
+  FurnitureDimensions? dimensionsM,
 }) {
   return FurnitureItem(
     id: id,
@@ -36,6 +37,7 @@ FurnitureItem furniture(
     maskImage: '',
     maskPrecise: cutout,
     features: features ?? FurnitureFeatures(dominantColors: colors, areaPct: 5, aspectRatio: 1),
+    dimensionsM: dimensionsM,
   );
 }
 
@@ -235,6 +237,38 @@ void main() {
       expect(describeTraits(with_(name: 'beige')), 'beige');
       expect(describeTraits(with_(m: [MaterialGuess(name: 'leather', confidence: 1)])), 'Leather');
       expect(describeTraits(with_()), isNull);
+    });
+  });
+
+  group('measured size (from a LiDAR scan)', () {
+    testWidgets('the header shows the item\'s real-world size', (tester) async {
+      usePhone(tester);
+      final dims = FurnitureDimensions(widthM: 1.2, depthM: 1.6, heightM: 0.75);
+      await tester.pumpWidget(appWith([furniture('sofa', dimensionsM: dims)]));
+      await settle(tester);
+
+      await tapCard(tester, 'Sofa');
+
+      expect(find.byKey(const ValueKey('detected-dimensions')), findsOneWidget);
+      expect(find.text('W 120 × D 160 × H 75 cm'), findsOneWidget);
+    });
+
+    testWidgets('nothing is shown when the scan had no size for this item', (tester) async {
+      usePhone(tester);
+      await tester.pumpWidget(appWith([furniture('sofa')]));
+      await settle(tester);
+
+      await tapCard(tester, 'Sofa');
+
+      expect(find.byKey(const ValueKey('detected-dimensions')), findsNothing);
+    });
+
+    test('describeDimensions is in centimetres, like the product cards', () {
+      final small = FurnitureDimensions(widthM: 0.3, depthM: 0.25, heightM: 0.75);
+      final large = FurnitureDimensions(widthM: 1.5, depthM: 1.5, heightM: 2.1);
+
+      expect(describeDimensions(small), 'W 30 × D 25 × H 75 cm');
+      expect(describeDimensions(large), 'W 150 × D 150 × H 210 cm');
     });
   });
 
@@ -485,7 +519,8 @@ void main() {
       expect(switchOf(tester, 'use-colour').onChanged, isNull);
       expect(switchOf(tester, 'use-material').onChanged, isNull);
       expect(switchOf(tester, 'use-colour').value, isFalse);
-      expect(find.text('Not available for this item'), findsNWidgets(2));
+      expect(switchOf(tester, 'use-size').onChanged, isNull);  // no size either
+      expect(find.text('Not available for this item'), findsNWidgets(3));
     });
 
     testWidgets('colour is available without a material guess, and not the other way round', (tester) async {

@@ -1,8 +1,11 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/models/ar_capture_state.dart';
 import '../../shared/providers/app_state_provider.dart';
 
 class ScanResultScreen extends ConsumerStatefulWidget {
@@ -16,18 +19,46 @@ class ScanResultScreen extends ConsumerStatefulWidget {
 class _ScanResultScreenState extends ConsumerState<ScanResultScreen> {
 
   // ── Compute room dimensions from XZ floor-plan points ──────────────────
+  //
+  // Uses PCA on the floor polygon to find the room's principal axes, so
+  // width/depth reflect actual room span regardless of how the room is
+  // rotated relative to the ARKit world coordinate system.  A bounding-box
+  // approach inflates both dimensions for any non-axis-aligned room.
 
   _RoomDimensions _computeDimensions(List<Offset> pts) {
     if (pts.length < 2) return _RoomDimensions(0, 0, 0, 0);
 
-    double minX = pts.first.dx, maxX = pts.first.dx;
-    double minZ = pts.first.dy, maxZ = pts.first.dy;
+    final n = pts.length.toDouble();
+    final cx = pts.fold(0.0, (s, p) => s + p.dx) / n;
+    final cy = pts.fold(0.0, (s, p) => s + p.dy) / n;
+
+    double cxx = 0, cxy = 0, cyy = 0;
     for (final p in pts) {
-      if (p.dx < minX) minX = p.dx;
-      if (p.dx > maxX) maxX = p.dx;
-      if (p.dy < minZ) minZ = p.dy;
-      if (p.dy > maxZ) maxZ = p.dy;
+      final dx = p.dx - cx, dy = p.dy - cy;
+      cxx += dx * dx; cxy += dx * dy; cyy += dy * dy;
     }
+    cxx /= n; cxy /= n; cyy /= n;
+
+    // Eigen-decomposition of the 2×2 symmetric covariance matrix
+    final trace = cxx + cyy;
+    final det   = cxx * cyy - cxy * cxy;
+    final disc  = math.sqrt(math.max(0.0, trace * trace / 4 - det));
+    final angle = math.atan2(cxy, cxx - (trace / 2 - disc));
+    final e1x = math.cos(angle), e1y = math.sin(angle);
+    final e2x = -e1y,            e2y =  e1x;
+
+    double min1 = double.infinity,  max1 = double.negativeInfinity;
+    double min2 = double.infinity,  max2 = double.negativeInfinity;
+    for (final p in pts) {
+      final dx = p.dx - cx, dy = p.dy - cy;
+      final t1 = dx * e1x + dy * e1y;
+      final t2 = dx * e2x + dy * e2y;
+      if (t1 < min1) min1 = t1; if (t1 > max1) max1 = t1;
+      if (t2 < min2) min2 = t2; if (t2 > max2) max2 = t2;
+    }
+
+    final span1 = max1 - min1;
+    final span2 = max2 - min2;
 
     // Shoelace area
     double area = 0;
@@ -45,8 +76,8 @@ class _ScanResultScreenState extends ConsumerState<ScanResultScreen> {
         : 0.0;
 
     return _RoomDimensions(
-      (maxX - minX).abs(),
-      (maxZ - minZ).abs(),
+      math.min(span1, span2),
+      math.max(span1, span2),
       area,
       height,
     );
@@ -78,9 +109,20 @@ class _ScanResultScreenState extends ConsumerState<ScanResultScreen> {
       'meshAnchors':     snapshot?['meshAnchors'],
     };
 
-    ref.read(appStateProvider.notifier)
+    final notifier = ref.read(appStateProvider.notifier)
       ..setScanSpatialData(spatialData)
       ..setScanCompleted();
+
+    // If a photo was captured in this same AR session (not skipped), buffer
+    // it too so it becomes the upload photo for generation — same session as
+    // the floor/ceiling taps means its extrinsics line up with the floor
+    // plan, which furniture-size estimation later depends on.
+    final capturedPhoto = widget.data['capturedPhoto'] as ARCaptureState?;
+    if (capturedPhoto != null) {
+      notifier
+        ..setUploadedImage(File(capturedPhoto.imagePath))
+        ..setARCaptureState(capturedPhoto);
+    }
 
     context.go('/home');
   }

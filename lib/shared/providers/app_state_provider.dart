@@ -282,12 +282,38 @@ class AppStateNotifier
       return;
     }
 
+    // Spatial data for furniture-size estimation.
+    //
+    // Full LiDAR path (hasSpatial): photo captured in the same AR session as
+    // the floor/ceiling taps, so extrinsics are aligned. The backend uses the
+    // real depth map + camera pose.
+    //
+    // Floor-plan-only path (hasFloorPlan): user completed the room scan but
+    // chose "Upload Photo" at step 3 instead of capturing in-app. The backend
+    // uses monocular depth estimation calibrated by the floor plan + height.
+    final ar = state.arCaptureState;
+    final rawFloorPlan = state.scanSpatialData?['floorPlanPoints'] as List?;
+    final hasSpatial = ar != null && ar.hasDepth && rawFloorPlan != null;
+    final hasFloorPlan = !hasSpatial && rawFloorPlan != null;
+
+    final parsedFloorPlan =
+        rawFloorPlan?.map((p) => Map<String, dynamic>.from(p as Map)).toList();
+
     final request = GenerateRoomRequest(
       roomType: state.selectedRoomType!.id,
       style: state.selectedStyle!.id,
       color: state.selectedColorOption!.id,
       imagePath: state.uploadedImage!.path,
       provider: state.selectedAiModel.providerValue,
+      extrinsics: hasSpatial ? ar.extrinsics : null,
+      intrinsics: hasSpatial ? ar.intrinsics : null,
+      depthMapPng: hasSpatial ? ar.depthMapPng : null,
+      depthMinMeters: hasSpatial ? ar.depthMinMeters : null,
+      depthMaxMeters: hasSpatial ? ar.depthMaxMeters : null,
+      floorPlanPoints: (hasSpatial || hasFloorPlan) ? parsedFloorPlan : null,
+      roomHeightMeters: hasFloorPlan
+          ? (state.scanSpatialData?['heightMeters'] as num?)?.toDouble()
+          : null,
     );
 
     final aiService = AIGenerationService();

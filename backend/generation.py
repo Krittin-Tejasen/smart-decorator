@@ -18,6 +18,7 @@ Image providers (chosen via AI_IMAGE_PROVIDER env var):
 
 import asyncio
 import base64
+import json
 import os
 import time
 import traceback
@@ -30,7 +31,15 @@ import httpx
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from PIL import Image, ImageDraw
 
-from segmentation import run_segmentation
+from segmentation import FurnitureDimensions, run_segmentation
+from spatial_measurement import (
+    calibrate_to_scan,
+    focal_from_exif,
+    measure_furniture,
+    measure_furniture_monocular,
+    monocular_scene,
+    scan_floor_level,
+)
 
 router = APIRouter(tags=["generation"])
 
@@ -418,10 +427,12 @@ async def fetch_output_as_data_url(client: httpx.AsyncClient, output_url: str, t
     if output_url.startswith("data:image"):
         return output_url
 
-    response = await client.get(
-        output_url,
-        headers={"Authorization": f"Bearer {token}"},
-    )
+    # Only Replicate's API gets the token. Output files usually sit behind a
+    # pre-signed link, and storage rejects a request that carries both.
+    headers = {}
+    if httpx.URL(output_url).host == "api.replicate.com":
+        headers["Authorization"] = f"Bearer {token}"
+    response = await client.get(output_url, headers=headers)
     response.raise_for_status()
 
     mime_type = response.headers.get("content-type", "image/png").split(";")[0]
@@ -708,12 +719,33 @@ async def generate_room(
     image: UploadFile = File(...),
     segment: bool = Form(False),
     provider: str | None = Form(None),
+    camera_intrinsics: str | None = Form(None),
+    camera_extrinsics: str | None = Form(None),
+    depth_map_png: str | None = Form(None),
+    depth_min_m: float | None = Form(None),
+    depth_max_m: float | None = Form(None),
+    floor_plan_points: str | None = Form(None),
+    room_height_m: float | None = Form(None),
+    # Skip AI generation and segment the source photo directly (test/dev use).
+    direct_segment: bool = Form(False),
+    room_plan_objects: str | None = Form(None),
 ):
     image_bytes = await image.read()
     mime_type = image.content_type or "image/png"
 
     return await run_generate_room(
-        room_type, style, color, image_bytes, mime_type, segment=segment, provider=provider
+        room_type, style, color, image_bytes, mime_type,
+        segment=segment,
+        provider=provider,
+        camera_intrinsics=camera_intrinsics,
+        camera_extrinsics=camera_extrinsics,
+        depth_map_png=depth_map_png,
+        depth_min_m=depth_min_m,
+        depth_max_m=depth_max_m,
+        floor_plan_points=floor_plan_points,
+        room_height_m=room_height_m,
+        direct_segment=direct_segment,
+        room_plan_objects=room_plan_objects,
     )
 
 
@@ -730,7 +762,16 @@ async def run_generate_room(
     mime_type: str,
     segment: bool = False,
     provider: str | None = None,
+    camera_intrinsics: str | None = None,
+    camera_extrinsics: str | None = None,
+    depth_map_png: str | None = None,
+    depth_min_m: float | None = None,
+    depth_max_m: float | None = None,
+    floor_plan_points: str | None = None,
+    room_height_m: float | None = None,
+    direct_segment: bool = False,
     report: ProgressCallback | None = None,
+    room_plan_objects: str | None = None,
 ) -> dict[str, Any]:
     """The whole generation pipeline: compose prompt -> generate -> critic
     (+ retries) -> products -> optional segmentation.
@@ -746,83 +787,232 @@ async def run_generate_room(
 
     source_image = _open_source_image(image_bytes)
 
-    progress("compose", "Analyzing your room and planning the design", 0.05)
-    try:
-        style_paragraph = await compose_design_prompt(
-            room_type, style, color, image_bytes, mime_type
-        )
-        # The composer only writes the style/furniture description - the hard
-        # "don't cover the doors/windows/outlets" constraint always gets
-        # appended here rather than trusted to the composer's output.
-        prompt = f"{style_paragraph}\n\n{_STRUCTURE_PRESERVATION_CLAUSE}"
-    except Exception as exc:
-        print(f"compose_design_prompt failed, falling back to static prompt: {exc}")
-        prompt = build_static_fallback_prompt(room_type, style, color)
+    # ── Direct-segment mode: skip AI generation entirely ─────────────────────
+    # Used by the test screen to measure furniture sizes on the source photo
+    # without generating a redesign. Encodes the source image as the
+    # "generated_image" so the rest of the pipeline (segmentation + sizing)
+    # runs unchanged.
+    if direct_segment:
+        from io import BytesIO as _BytesIO
+        buf = _BytesIO()
+        source_image.save(buf, format="JPEG", quality=90)
+        generated_image = f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode()}"
+        response: dict[str, Any] = {"generated_image": generated_image, "products": []}
+        segment = True  # always segment in direct mode
+        # fall through to the segmentation block below
+    else:
+        response = {}
 
-    # Client may pick a provider per-request (e.g. a model-selector UI);
-    # falls back to the server's env default when not specified.
-    provider = (provider or os.getenv("AI_IMAGE_PROVIDER", "gemini")).lower()
-
-    async def run_provider() -> str:
-        if provider == "mock":
-            return await generate_with_mock(room_type, style, color, source_image)
-        if provider == "replicate":
-            return await generate_with_replicate(prompt, image_bytes, mime_type)
-        if provider == "gemini":
-            return await generate_with_gemini(prompt, image_bytes, mime_type)
-        if provider == "openrouter":
-            return await generate_with_openrouter(prompt, image_bytes, mime_type)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Unsupported AI_IMAGE_PROVIDER: {provider}",
-        )
-
-    progress("generate", "Generating your new room design", 0.15)
-    generated_image = await run_provider()
-
-    # Critic Agent: the mock provider just watermarks the original photo, so
-    # there's nothing to judge. Real providers get up to CRITIC_MAX_RETRIES
-    # automatic retries if the attempt doesn't actually match what was
-    # asked for, comparing against the original photo so it can specifically
-    # catch a covered/missing door/window/outlet, a hallucinated new one, a
-    # changed wall material, or a still-empty room - not just a wrong room
-    # type/style. Each retry re-checks with the critic rather than assuming
-    # the fix worked, since one correction pass doesn't always stick.
-    if provider != "mock":
-        progress("critic", "Checking doors, windows and outlets are still in place", 0.65)
-        gen_bytes, gen_mime = decode_data_url(generated_image)
-        passed, verdict = await critique_generated_image(
-            image_bytes, mime_type, gen_bytes, gen_mime, room_type, style, color
-        )
-        retries_used = 0
-        while not passed and retries_used < CRITIC_MAX_RETRIES:
-            retries_used += 1
-            print(
-                f"Critic Agent rejected attempt {retries_used} "
-                f"(of {CRITIC_MAX_RETRIES} retries allowed): {verdict}"
+    if not direct_segment:
+        progress("compose", "Analyzing your room and planning the design", 0.05)
+        try:
+            style_paragraph = await compose_design_prompt(
+                room_type, style, color, image_bytes, mime_type
             )
-            prompt = f"{prompt}{critic_retry_reminder(verdict)}"
-            retry_fraction = min(0.85, 0.65 + 0.05 * retries_used)
-            progress("retry", f"Refining the design (attempt {retries_used + 1})", retry_fraction)
-            generated_image = await run_provider()
-            progress("critic", "Re-checking the refined design", retry_fraction + 0.02)
+            prompt = f"{style_paragraph}\n\n{_STRUCTURE_PRESERVATION_CLAUSE}"
+        except Exception as exc:
+            print(f"compose_design_prompt failed, falling back to static prompt: {exc}")
+            prompt = build_static_fallback_prompt(room_type, style, color)
+
+        # Client may pick a provider per-request (e.g. a model-selector UI);
+        # falls back to the server's env default when not specified.
+        provider = (provider or os.getenv("AI_IMAGE_PROVIDER", "gemini")).lower()
+
+        async def run_provider() -> str:
+            if provider == "mock":
+                return await generate_with_mock(room_type, style, color, source_image)
+            if provider == "replicate":
+                return await generate_with_replicate(prompt, image_bytes, mime_type)
+            if provider == "gemini":
+                return await generate_with_gemini(prompt, image_bytes, mime_type)
+            if provider == "openrouter":
+                return await generate_with_openrouter(prompt, image_bytes, mime_type)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Unsupported AI_IMAGE_PROVIDER: {provider}",
+            )
+
+        progress("generate", "Generating your new room design", 0.15)
+        generated_image = await run_provider()
+
+        # Critic Agent: the mock provider just watermarks the original photo, so
+        # there's nothing to judge. Real providers get up to CRITIC_MAX_RETRIES
+        # automatic retries if the attempt doesn't actually match what was
+        # asked for, comparing against the original photo so it can specifically
+        # catch a covered/missing door/window/outlet, a hallucinated new one, a
+        # changed wall material, or a still-empty room - not just a wrong room
+        # type/style. Each retry re-checks with the critic rather than assuming
+        # the fix worked, since one correction pass doesn't always stick.
+        if provider != "mock":
+            progress("critic", "Checking doors, windows and outlets are still in place", 0.65)
             gen_bytes, gen_mime = decode_data_url(generated_image)
             passed, verdict = await critique_generated_image(
                 image_bytes, mime_type, gen_bytes, gen_mime, room_type, style, color
             )
+            retries_used = 0
+            while not passed and retries_used < CRITIC_MAX_RETRIES:
+                retries_used += 1
+                print(
+                    f"Critic Agent rejected attempt {retries_used} "
+                    f"(of {CRITIC_MAX_RETRIES} retries allowed): {verdict}"
+                )
+                prompt = f"{prompt}{critic_retry_reminder(verdict)}"
+                retry_fraction = min(0.85, 0.65 + 0.05 * retries_used)
+                progress("retry", f"Refining the design (attempt {retries_used + 1})", retry_fraction)
+                generated_image = await run_provider()
+                progress("critic", "Re-checking the refined design", retry_fraction + 0.02)
+                gen_bytes, gen_mime = decode_data_url(generated_image)
+                passed, verdict = await critique_generated_image(
+                    image_bytes, mime_type, gen_bytes, gen_mime, room_type, style, color
+                )
 
-    progress("match", "Finding matching products", 0.90)
-    response: dict[str, Any] = {
-        "generated_image": generated_image,
-        "products": mock_products(),
-    }
+        progress("match", "Finding matching products", 0.90)
+        response = {
+            "generated_image": generated_image,
+            "products": mock_products(),
+        }
 
     if segment:
         progress("segment", "Detecting furniture in the design", 0.93)
         _, encoded = generated_image.split(",", 1)
         gen_bytes = base64.b64decode(encoded)
         seg_result = await run_segmentation(gen_bytes, "image/png")
-        response["furniture_segments"] = seg_result.model_dump()
+
+        # ── Full LiDAR path ───────────────────────────────────────────────
+        # Client sent real depth map + camera pose from the AR session.
+        has_spatial_data = (
+            camera_intrinsics is not None
+            and camera_extrinsics is not None
+            and depth_map_png is not None
+            and depth_min_m is not None
+            and depth_max_m is not None
+            and floor_plan_points is not None
+        )
+
+        # ── Monocular-depth path ──────────────────────────────────────────
+        # User uploaded a photo after scanning; no in-session depth available.
+        # We run Depth Anything V2 Small on the source image and calibrate
+        # using the room's floor plan and height.
+        has_floor_plan_data = (
+            not has_spatial_data
+            and floor_plan_points is not None
+            and room_height_m is not None
+        )
+
+        print(
+            f"[sizing] fields present: intrinsics={camera_intrinsics is not None} "
+            f"extrinsics={camera_extrinsics is not None} depth_map={depth_map_png is not None} "
+            f"depth_min={depth_min_m is not None} depth_max={depth_max_m is not None} "
+            f"floor_plan={floor_plan_points is not None} room_height={room_height_m is not None} "
+            f"-> has_spatial_data={has_spatial_data} has_floor_plan_data={has_floor_plan_data} "
+            f"items={len(seg_result.items)}"
+        )
+
+        depth_source: str | None = None
+
+        # ── RoomPlan path (highest priority) ─────────────────────────────────
+        # Build a label → list-of-objects map from the iOS RoomPlan result.
+        # Each object carries half-extents hw/hh/hd (metres); full dimension =
+        # half-extent × 2.  Exact label match only — no synonym mapping.
+        rp_by_label: dict[str, list[dict]] = {}
+        if room_plan_objects:
+            try:
+                for obj in json.loads(room_plan_objects):
+                    rp_by_label.setdefault(obj["label"], []).append(obj)
+                print(f"[sizing/roomplan] loaded {sum(len(v) for v in rp_by_label.values())} "
+                      f"objects across {len(rp_by_label)} labels: {list(rp_by_label.keys())}")
+            except Exception as exc:
+                print(f"[sizing/roomplan] failed to parse room_plan_objects: {exc}")
+
+        if has_spatial_data:
+            depth_source = "lidar"
+            try:
+                intrinsics = json.loads(camera_intrinsics)
+                extrinsics = json.loads(camera_extrinsics)
+                plan_points = json.loads(floor_plan_points)
+
+                # The scan only describes the original photo. A generated image
+                # holds furniture that was never scanned, so estimate its depth
+                # and correct that against the scan's floor and walls.
+                measure_depth = (depth_map_png, depth_min_m, depth_max_m)
+                floor_y = None
+                if not direct_segment:
+                    depth_source = "lidar+model"
+                    from depth_estimation import estimate_depth
+                    progress("segment", "Estimating depth from the design", 0.95)
+                    estimate = await asyncio.get_event_loop().run_in_executor(
+                        None, estimate_depth, gen_bytes
+                    )
+                    floor_y = scan_floor_level(*measure_depth, intrinsics, extrinsics)
+                    measure_depth = calibrate_to_scan(
+                        *estimate, *measure_depth,
+                        [i.mask_image.split(",", 1)[-1] for i in seg_result.items],
+                    )
+
+                for item in seg_result.items:
+                    # Try RoomPlan first: median dimensions across all matched objects.
+                    rp_matches = rp_by_label.get(item.label, [])
+                    if rp_matches:
+                        import statistics as _stats
+                        w = _stats.median(o["hw"] * 2 for o in rp_matches)
+                        h = _stats.median(o["hh"] * 2 for o in rp_matches)
+                        d = _stats.median(o["hd"] * 2 for o in rp_matches)
+                        item.dimensions_m = FurnitureDimensions(
+                            width_m=round(w, 3), height_m=round(h, 3), depth_m=round(d, 3),
+                            source="roomplan",
+                        )
+                        print(f"[sizing/roomplan] {item.label}: "
+                              f"W={w:.3f}m H={h:.3f}m D={d:.3f}m "
+                              f"(from {len(rp_matches)} RoomPlan object(s))")
+                        continue
+                    # Fall back to depth-map math.
+                    dims = measure_furniture(
+                        mask_png_b64=item.mask_image.split(",", 1)[-1],
+                        depth_map_png_b64=measure_depth[0],
+                        depth_min_m=measure_depth[1],
+                        depth_max_m=measure_depth[2],
+                        floor_y=floor_y,
+                        intrinsics=intrinsics,
+                        extrinsics=extrinsics,
+                        floor_plan_points=plan_points,
+                        label=item.label,
+                    )
+                    if dims is not None:
+                        item.dimensions_m = FurnitureDimensions(**dims, source=depth_source)
+            except Exception as exc:
+                # Never let a sizing bug break the generation response —
+                # items just keep dimensions_m=None, same as today.
+                print(f"Furniture size estimation (LiDAR) failed: {exc}")
+
+        elif has_floor_plan_data:
+            depth_source = "estimated"
+            try:
+                from depth_estimation import predict_depth
+                progress("segment", "Estimating depth from photo", 0.95)
+                # Depth of the image the masks came from (the generated one,
+                # unless direct_segment), so both describe the same scene.
+                depth, _ = await asyncio.get_event_loop().run_in_executor(
+                    None, predict_depth, gen_bytes
+                )
+                # The lens is in the original upload's EXIF; a generated
+                # image has none but keeps the same framing.
+                scene = monocular_scene(depth, focal_from_exif(image_bytes))
+                for item in seg_result.items:
+                    dims = measure_furniture_monocular(
+                        mask_png_b64=item.mask_image.split(",", 1)[-1],
+                        scene=scene,
+                        room_height_m=room_height_m,
+                        label=item.label,
+                    )
+                    if dims is not None:
+                        item.dimensions_m = FurnitureDimensions(**dims, source="monocular")
+            except Exception as exc:
+                print(f"Furniture size estimation (monocular) failed: {exc}")
+
+        seg_dict = seg_result.model_dump()
+        if depth_source is not None:
+            seg_dict["depth_source"] = depth_source
+        response["furniture_segments"] = seg_dict
 
     # Nothing is stored here. A generation only becomes a saved room when the
     # user taps "Save Room Data" in the app, which uploads the images straight
@@ -912,11 +1102,19 @@ async def start_generate_room_job(
     image: UploadFile = File(...),
     segment: bool = Form(False),
     provider: str | None = Form(None),
+    camera_intrinsics: str | None = Form(None),
+    camera_extrinsics: str | None = Form(None),
+    depth_map_png: str | None = Form(None),
+    depth_min_m: float | None = Form(None),
+    depth_max_m: float | None = Form(None),
+    floor_plan_points: str | None = Form(None),
+    room_height_m: float | None = Form(None),
+    direct_segment: bool = Form(False),
+    room_plan_objects: str | None = Form(None),
 ):
     image_bytes = await image.read()
     mime_type = image.content_type or "image/png"
 
-    # Reject an unreadable upload right away rather than as a failed job.
     _open_source_image(image_bytes)
 
     now = time.time()
@@ -933,6 +1131,15 @@ async def start_generate_room_job(
             mime_type=mime_type,
             segment=segment,
             provider=provider,
+            camera_intrinsics=camera_intrinsics,
+            camera_extrinsics=camera_extrinsics,
+            depth_map_png=depth_map_png,
+            depth_min_m=depth_min_m,
+            depth_max_m=depth_max_m,
+            floor_plan_points=floor_plan_points,
+            room_height_m=room_height_m,
+            direct_segment=direct_segment,
+            room_plan_objects=room_plan_objects,
         )
     )
     _jobs[job.id] = job

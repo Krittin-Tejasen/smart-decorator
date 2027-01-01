@@ -1,9 +1,17 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/models/ar_capture_state.dart';
 import '../widgets/scan_widgets.dart';
 
-enum _ScanStep { floor, height, done }
+// "photo" replaces the old standalone "done" step: capturing (or skipping)
+// the upload photo here — in the SAME AR session as the floor/ceiling taps —
+// is what finishes the scan. A separately-captured photo would have
+// unrelated extrinsics (ARKit resets world tracking per session), which
+// would silently break furniture-size unprojection later.
+enum _ScanStep { floor, height, photo }
 
 class LidarView extends StatefulWidget {
   const LidarView({super.key});
@@ -20,8 +28,11 @@ class _LidarViewState extends State<LidarView> {
   List<Map<String, dynamic>> _allPoints3D = [];
 
   _ScanStep _step = _ScanStep.floor;
-  double? _ceilingY;   // world-space Y of the ceiling sample
+  double? _ceilingY;
   bool _isBusy = false;
+
+  // Holds the last captured photo so the user can retake before confirming.
+  ARCaptureState? _pendingCapture;
 
   void _onPlatformViewCreated(int viewId) {
     _channel = MethodChannel('com.smartdeco.app/ar_camera_$viewId');
@@ -53,16 +64,28 @@ class _LidarViewState extends State<LidarView> {
     }
   }
 
-  Future<void> _clearPoints() async {
-    await _channel?.invokeMethod('clearPoints');
-    setState(() {
-      _cornerCount = 0;
-      _lastDistance = 0;
-      _floorPlanPoints = [];
-      _allPoints3D = [];
-      _ceilingY = null;
-      _step = _ScanStep.floor;
-    });
+  Future<void> _undoLastPoint() async {
+    if (_channel == null || _cornerCount == 0) return;
+    try {
+      final result = await _channel!.invokeMethod<Map>('removeLastPoint');
+      if (result == null) return;
+      final rawPoints = result['allPoints'] as List?;
+      setState(() {
+        _cornerCount = (result['points'] as num?)?.toInt() ?? 0;
+        _lastDistance = (result['distance'] as num?)?.toDouble() ?? 0;
+        if (rawPoints != null) {
+          _allPoints3D = rawPoints
+              .map((p) => Map<String, dynamic>.from(p as Map))
+              .toList();
+          _floorPlanPoints = _allPoints3D.map((m) => Offset(
+                (m['x'] as num).toDouble(),
+                (m['z'] as num).toDouble(),
+              )).toList();
+        }
+      });
+    } on PlatformException catch (e) {
+      debugPrint('removeLastPoint error: ${e.message}');
+    }
   }
 
   // ── Step 2: mark ceiling height ─────────────────────────────────────────
@@ -75,7 +98,7 @@ class _LidarViewState extends State<LidarView> {
       if (result != null) {
         setState(() {
           _ceilingY = (result['y'] as num).toDouble();
-          _step = _ScanStep.done;
+          _step = _ScanStep.photo;
         });
       }
     } on PlatformException catch (e) {
@@ -85,11 +108,38 @@ class _LidarViewState extends State<LidarView> {
     }
   }
 
-  // ── Step 3: Done — capture snapshot and navigate ─────────────────────────
+  // ── Step 3: Capture ─────────────────────────────────────────────────────
 
-  Future<void> _onDone() async {
-    if (_channel == null) return;
+  /// Shutter: capture photo in this session and show retake/confirm UI.
+  Future<void> _capturePhoto() async {
+    if (_channel == null || _isBusy) return;
     setState(() => _isBusy = true);
+    try {
+      final raw = await _channel!.invokeMethod<Map>('capturePhoto');
+      if (raw != null) {
+        setState(() => _pendingCapture = ARCaptureState.fromMap(raw));
+      }
+    } on PlatformException catch (e) {
+      debugPrint('capturePhoto error: ${e.message}');
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  void _retakePhoto() => setState(() => _pendingCapture = null);
+
+  Future<void> _confirmPhotoAndFinish() async {
+    await _finish(captured: _pendingCapture);
+  }
+
+  Future<void> _skipPhotoAndFinish() async {
+    if (_isBusy) return;
+    setState(() => _isBusy = true);
+    await _finish(captured: null);
+  }
+
+  Future<void> _finish({required ARCaptureState? captured}) async {
+    if (_channel == null) return;
 
     Map<String, dynamic>? snapshot;
     try {
@@ -102,7 +152,6 @@ class _LidarViewState extends State<LidarView> {
     if (!mounted) return;
     setState(() => _isBusy = false);
 
-    // Compute floor average Y from 3-D points
     double? floorY;
     if (_allPoints3D.isNotEmpty) {
       final sumY = _allPoints3D.fold<double>(
@@ -118,6 +167,7 @@ class _LidarViewState extends State<LidarView> {
       'cornerCount': _cornerCount,
       'ceilingY': _ceilingY,
       'floorY': floorY,
+      'capturedPhoto': captured,
     });
   }
 
@@ -136,8 +186,11 @@ class _LidarViewState extends State<LidarView> {
             ? 'Point at a floor corner, then tap +'
             : '$_cornerCount corner${_cornerCount > 1 ? 's' : ''} marked · point at next corner';
       case _ScanStep.height:
-        return 'Now point at the ceiling or top of a wall, then tap Mark Height';
-      case _ScanStep.done:
+        return 'Point at the ceiling or top of a wall, then tap Mark Height';
+      case _ScanStep.photo:
+        if (_pendingCapture != null) {
+          return 'Photo captured · confirm or retake';
+        }
         final h = _ceilingY != null && _allPoints3D.isNotEmpty
             ? (_ceilingY! -
                     _allPoints3D.fold<double>(
@@ -145,14 +198,14 @@ class _LidarViewState extends State<LidarView> {
                         _allPoints3D.length)
                 .abs()
             : 0.0;
-        return 'Height marked: ${_fmtDistance(h)} · Tap Done to save';
+        return 'Height: ${_fmtDistance(h)} · Rotate phone left, frame the room';
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final canMarkHeight = _cornerCount >= 3 && _step == _ScanStep.floor;
-    final canDone = _step == _ScanStep.done;
+    final isPhotoStep = _step == _ScanStep.photo;
 
     return Stack(
       children: [
@@ -165,18 +218,19 @@ class _LidarViewState extends State<LidarView> {
           ),
         ),
 
-        // Top instruction bar
+        // Top instruction bar — transparent in photo step
         Positioned(
           top: 0, left: 0, right: 0,
           child: Container(
-            color: Colors.black54,
+            color: (isPhotoStep && _pendingCapture == null)
+                ? Colors.black.withValues(alpha: 0.28)
+                : Colors.black54,
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
             child: SafeArea(
               bottom: false,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // Step indicator dots
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -188,22 +242,49 @@ class _LidarViewState extends State<LidarView> {
                               ? Colors.cyanAccent : Colors.white24),
                       const SizedBox(width: 4),
                       _StepDot(active: _step == _ScanStep.height,
-                          done: _step == _ScanStep.done, label: '2 Height'),
+                          done: _step == _ScanStep.photo, label: '2 Height'),
                       const SizedBox(width: 4),
                       Container(width: 20, height: 2,
-                          color: _step == _ScanStep.done
+                          color: _step == _ScanStep.photo
                               ? Colors.cyanAccent : Colors.white24),
                       const SizedBox(width: 4),
-                      _StepDot(active: _step == _ScanStep.done,
-                          done: false, label: '3 Done'),
+                      _StepDot(active: _step == _ScanStep.photo,
+                          done: false, label: '3 Photo'),
                     ],
                   ),
                   const SizedBox(height: 8),
                   Text(
                     _instruction,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      shadows: isPhotoStep
+                          ? const [Shadow(blurRadius: 6, color: Colors.black)]
+                          : null,
+                    ),
                     textAlign: TextAlign.center,
                   ),
+                  // Rotation guide hint for photo step
+                  if (isPhotoStep && _pendingCapture == null) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.rotate_left,
+                            color: Colors.cyanAccent, size: 16),
+                        const SizedBox(width: 6),
+                        const Text(
+                          'Rotate phone left for wider view',
+                          style: TextStyle(
+                            color: Colors.cyanAccent,
+                            fontSize: 11,
+                            shadows: [Shadow(blurRadius: 4, color: Colors.black)],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -213,7 +294,7 @@ class _LidarViewState extends State<LidarView> {
         // Crosshair
         const Center(child: ScanCrosshair()),
 
-        // Last distance (bottom-left)
+        // Last distance (bottom-left) — floor step only
         if (_lastDistance > 0.01 && _step == _ScanStep.floor)
           Positioned(
             bottom: 104, left: 16,
@@ -239,24 +320,42 @@ class _LidarViewState extends State<LidarView> {
             ),
           ),
 
-        // Mini floor plan (bottom-right)
-        Positioned(
-          bottom: 104, right: 16,
-          child: FloorPlanMini(points: _floorPlanPoints),
-        ),
+        // Mini floor plan (bottom-right) — floor step only
+        if (_step == _ScanStep.floor)
+          Positioned(
+            bottom: 104, right: 16,
+            child: FloorPlanMini(points: _floorPlanPoints),
+          ),
+
+        // Photo preview: covers the AR view after the user takes a shot
+        if (isPhotoStep && _pendingCapture != null)
+          Positioned.fill(
+            child: Container(
+              color: Colors.black,
+              child: Image.file(
+                File(_pendingCapture!.imagePath),
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
 
         // Bottom control bar
         Positioned(
           bottom: 0, left: 0, right: 0,
           child: Container(
-            color: Colors.black87,
+            // Opaque over preview; transparent over live AR in photo step
+            color: (isPhotoStep && _pendingCapture == null)
+                ? Colors.transparent
+                : Colors.black87,
             padding: EdgeInsets.fromLTRB(
                 16, 12, 16, 12 + MediaQuery.of(context).padding.bottom),
             child: _step == _ScanStep.floor
                 ? _floorBar(canMarkHeight)
                 : _step == _ScanStep.height
                     ? _heightBar()
-                    : _doneBar(canDone),
+                    : _pendingCapture == null
+                        ? _photoBar()
+                        : _confirmBar(),
           ),
         ),
       ],
@@ -267,10 +366,15 @@ class _LidarViewState extends State<LidarView> {
   Widget _floorBar(bool canMarkHeight) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
+          // Undo last point
           TextButton.icon(
-            onPressed: _cornerCount > 0 ? _clearPoints : null,
-            icon: const Icon(Icons.refresh_rounded, color: Colors.white60, size: 20),
-            label: const Text('Reset', style: TextStyle(color: Colors.white60)),
+            onPressed: _cornerCount > 0 ? _undoLastPoint : null,
+            icon: Icon(Icons.undo_rounded,
+                color: _cornerCount > 0 ? Colors.white60 : Colors.white24,
+                size: 20),
+            label: Text('Undo',
+                style: TextStyle(
+                    color: _cornerCount > 0 ? Colors.white60 : Colors.white24)),
           ),
 
           // Add corner button
@@ -314,7 +418,6 @@ class _LidarViewState extends State<LidarView> {
             label: const Text('Back', style: TextStyle(color: Colors.white60)),
           ),
 
-          // Mark height button
           GestureDetector(
             onTap: _isBusy ? null : _markHeight,
             child: Container(
@@ -336,25 +439,66 @@ class _LidarViewState extends State<LidarView> {
             ),
           ),
 
-          const SizedBox(width: 72), // balance
+          const SizedBox(width: 72),
         ],
       );
 
-  // ── Bottom bar: step 3 (done) ────────────────────────────────────────────
-  Widget _doneBar(bool canDone) => Row(
+  // ── Bottom bar: step 3 (photo) — transparent ────────────────────────────
+  Widget _photoBar() => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           TextButton.icon(
-            onPressed: () => setState(() => _step = _ScanStep.height),
+            onPressed: _isBusy ? null : () => setState(() => _step = _ScanStep.height),
             icon: const Icon(Icons.arrow_back_rounded, color: Colors.white60, size: 20),
             label: const Text('Redo Height',
                 style: TextStyle(color: Colors.white60, fontSize: 12)),
           ),
-
+          // Shutter — glass style to match transparent bar
           GestureDetector(
-            onTap: (_isBusy || !canDone) ? null : _onDone,
+            onTap: _isBusy ? null : _capturePhoto,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: 72, height: 72,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: _isBusy
+                    ? Colors.white.withValues(alpha: 0.1)
+                    : Colors.white.withValues(alpha: 0.15),
+                border: Border.all(color: Colors.white, width: 4),
+              ),
+              child: _isBusy
+                  ? const Padding(
+                      padding: EdgeInsets.all(18),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.camera_alt_rounded,
+                      color: Colors.white, size: 32),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _isBusy ? null : _skipPhotoAndFinish,
+            icon: const Icon(Icons.photo_library_outlined,
+                color: Colors.white60, size: 16),
+            label: const Text('Upload Photo',
+                style: TextStyle(color: Colors.white60, fontSize: 12)),
+          ),
+        ],
+      );
+
+  // ── Bottom bar: step 3 after capture — retake or confirm ────────────────
+  Widget _confirmBar() => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          TextButton.icon(
+            onPressed: _isBusy ? null : _retakePhoto,
+            icon: const Icon(Icons.replay_rounded, color: Colors.white60, size: 20),
+            label: const Text('Retake',
+                style: TextStyle(color: Colors.white60)),
+          ),
+          GestureDetector(
+            onTap: _isBusy ? null : _confirmPhotoAndFinish,
             child: Container(
-              width: 64, height: 64,
+              width: 72, height: 72,
               decoration: BoxDecoration(
                 color: Colors.greenAccent,
                 shape: BoxShape.circle,
@@ -370,8 +514,7 @@ class _LidarViewState extends State<LidarView> {
                   : const Icon(Icons.check_rounded, color: Colors.black, size: 36),
             ),
           ),
-
-          const SizedBox(width: 72),
+          const SizedBox(width: 80), // visual balance
         ],
       );
 }

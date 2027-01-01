@@ -25,7 +25,7 @@ class _ManualBuilderViewState extends State<ManualBuilderView> {
                 border: Border.all(color: Colors.blue, width: 2),
               ),
               child: Center(
-                child: Text('${width.toStringAsFixed(1)}m x ${length.toStringAsFixed(1)}m', 
+                child: Text('${width.toStringAsFixed(1)}m x ${length.toStringAsFixed(1)}m',
                   style: const TextStyle(fontWeight: FontWeight.bold)),
               ),
             ),

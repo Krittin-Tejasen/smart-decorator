@@ -21,6 +21,40 @@ class BoundingBox {
   }
 }
 
+/// Real-world size estimate for a furniture item, computed from LiDAR depth
+/// + camera pose when the scan provided them. Mirrors backend/segmentation.py's
+/// `FurnitureDimensions`. Null on the item when the backend couldn't compute
+/// it (no spatial data sent, or not enough valid depth under the item).
+class FurnitureDimensions {
+  final double widthM;
+  final double depthM;
+  final double heightM;
+
+  /// "lidar", "lidar+model", "roomplan" or "monocular".
+  final String? source;
+
+  FurnitureDimensions({
+    required this.widthM,
+    required this.depthM,
+    required this.heightM,
+    this.source,
+  });
+
+  /// Whether the size is good enough to hide products by. The monocular
+  /// estimate (no LiDAR) is far too rough for that.
+  bool get canFilterProducts =>
+      source != null && source != 'monocular' && widthM > 0 && depthM > 0 && heightM > 0;
+
+  factory FurnitureDimensions.fromJson(Map<String, dynamic> json) {
+    return FurnitureDimensions(
+      widthM: (json['width_m'] as num?)?.toDouble() ?? 0,
+      depthM: (json['depth_m'] as num?)?.toDouble() ?? 0,
+      heightM: (json['height_m'] as num?)?.toDouble() ?? 0,
+      source: json['source'] as String?,
+    );
+  }
+}
+
 /// One measured colour of an item. [catalogColor] is one of the product
 /// catalog's 12 colour words (white, beige, gray, brown …) — the key for matching.
 class MeasuredColor {
@@ -158,6 +192,10 @@ class FurnitureItem {
   final bool maskPrecise;
   final FurnitureFeatures features;
 
+  /// Real-world width/depth/height, when the request included spatial data
+  /// and the backend could compute it. Null otherwise.
+  final FurnitureDimensions? dimensionsM;
+
   FurnitureItem({
     required this.id,
     required this.label,
@@ -168,11 +206,13 @@ class FurnitureItem {
     required this.maskImage,
     required this.maskPrecise,
     required this.features,
+    this.dimensionsM,
   });
 
   bool get hasCutout => cutoutImage != null && cutoutImage!.isNotEmpty;
 
   factory FurnitureItem.fromJson(Map<String, dynamic> json) {
+    final dims = json['dimensions_m'];
     return FurnitureItem(
       id: json['id'] as String? ?? '',
       label: json['label'] as String? ?? 'Item',
@@ -187,6 +227,9 @@ class FurnitureItem {
       features: FurnitureFeatures.fromJson(
         json['features'] as Map<String, dynamic>? ?? const {},
       ),
+      dimensionsM: dims is Map<String, dynamic>
+          ? FurnitureDimensions.fromJson(dims)
+          : null,
     );
   }
 }
@@ -211,12 +254,18 @@ class SegmentationResult {
   /// was). Non-null means the items only have rectangular boxes.
   final String? fallbackReason;
 
+  /// How furniture dimensions were computed: "lidar" (real depth map from the
+  /// scan session), "estimated" (monocular depth + floor plan), or null when
+  /// no spatial data was available.
+  final String? depthSource;
+
   SegmentationResult({
     required this.items,
     required this.counts,
     required this.total,
     required this.method,
     this.fallbackReason,
+    this.depthSource,
   });
 
   factory SegmentationResult.fromJson(Map<String, dynamic> json) {
@@ -237,6 +286,7 @@ class SegmentationResult {
       total: (json['total'] as num?)?.toInt() ?? 0,
       method: json['method'] as String? ?? 'none',
       fallbackReason: _nonEmpty(json['fallback_reason']),
+      depthSource: _nonEmpty(json['depth_source']),
     );
   }
 }
