@@ -84,6 +84,16 @@ class FurnitureMatchesScreen extends ConsumerWidget {
                 ? _NoMatches(filtering: filtering)
                 : Column(
                     children: [
+                      if (products.every((p) => p.fitsSize == false))
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 12),
+                          child: Text(
+                            'No product is within 15% of this size. Showing the closest ones.',
+                            key: ValueKey('no-size-fit'),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 12, color: AppColors.brassDeep),
+                          ),
+                        ),
                       for (final product in products) ...[
                         ProductMatchCard(product: product),
                         const SizedBox(height: 12),
@@ -112,6 +122,7 @@ class _FilterSwitches extends ConsumerWidget {
     final filter = ref.watch(matchFilterProvider);
     final features = item.features;
     final notifier = ref.read(matchFilterProvider.notifier);
+    final canFilterBySize = item.dimensionsM?.canFilterProducts ?? false;
 
     return Container(
       decoration: BoxDecoration(
@@ -121,6 +132,16 @@ class _FilterSwitches extends ConsumerWidget {
       ),
       child: Column(
         children: [
+          _SwitchRow(
+            switchKey: const ValueKey('use-size'),
+            title: 'Size',
+            subtitle: canFilterBySize
+                ? 'Only show products within 15% of the estimated size'
+                : 'Not available for this item',
+            value: filter.size && canFilterBySize,
+            onChanged: canFilterBySize ? (on) => notifier.update((s) => s.copyWith(size: on)) : null,
+          ),
+          Divider(height: 1, color: AppColors.ink.withValues(alpha: 0.08)),
           _SwitchRow(
             switchKey: const ValueKey('use-colour'),
             title: 'Colour',
@@ -214,6 +235,16 @@ String? describeTraits(FurnitureFeatures features) {
     if (features.colorName != null) features.colorName!,
   ];
   return parts.isEmpty ? null : parts.join(' · ');
+}
+
+/// "W 120 × D 80 × H 75 cm" — the real-world size measured from the
+/// scan, when the request included enough spatial data (see
+/// spatial_measurement.py). Null items (no scan data, or not enough depth
+/// under the footprint) are simply not shown — nothing to say is better than
+/// a guess.
+String describeDimensions(FurnitureDimensions d) {
+  String cm(double meters) => (meters * 100).toStringAsFixed(0);
+  return 'W ${cm(d.widthM)} × D ${cm(d.depthM)} × H ${cm(d.heightM)} cm';
 }
 
 /// Nothing in the catalog was similar enough. Said plainly rather than
@@ -332,6 +363,27 @@ class _DetectedHeader extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12, color: AppColors.ink),
+                  ),
+                ],
+
+                if (item.dimensionsM != null) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      const Icon(Icons.straighten_rounded,
+                          size: 13, color: AppColors.muted),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          describeDimensions(item.dimensionsM!),
+                          key: const ValueKey('detected-dimensions'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 12, color: AppColors.muted),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
 

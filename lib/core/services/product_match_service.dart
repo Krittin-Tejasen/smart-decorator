@@ -8,29 +8,38 @@ import '../../shared/models/product_match.dart';
 import '../../shared/utils/data_url.dart';
 import 'api_service.dart';
 
-/// Which of an item's extracted features the matches are filtered by (the two
-/// switches on the matches page). A filter hides every product that does not
-/// match, so it can leave nothing; both are off by default.
+/// Which of an item's extracted features the matches are filtered by (the
+/// switches on the matches page). The colour and material filters hide every
+/// product that does not match, so they can leave nothing; both are off by
+/// default. The size filter is on by default and falls back to the closest
+/// sizes when nothing fits.
 class MatchFilter {
   final bool colour;
   final bool material;
+  final bool size;
 
-  const MatchFilter({this.colour = false, this.material = false});
+  const MatchFilter({this.colour = false, this.material = false, this.size = true});
 
   static const none = MatchFilter();
   static const all = MatchFilter(colour: true, material: true);
 
   bool get isOn => colour || material;
 
-  MatchFilter copyWith({bool? colour, bool? material}) =>
-      MatchFilter(colour: colour ?? this.colour, material: material ?? this.material);
+  MatchFilter copyWith({bool? colour, bool? material, bool? size}) => MatchFilter(
+        colour: colour ?? this.colour,
+        material: material ?? this.material,
+        size: size ?? this.size,
+      );
 
   @override
   bool operator ==(Object other) =>
-      other is MatchFilter && other.colour == colour && other.material == material;
+      other is MatchFilter &&
+      other.colour == colour &&
+      other.material == material &&
+      other.size == size;
 
   @override
-  int get hashCode => Object.hash(colour, material);
+  int get hashCode => Object.hash(colour, material, size);
 }
 
 /// Finds catalogue products for a piece of furniture detected in a room.
@@ -89,6 +98,19 @@ class BackendProductMatchService implements ProductMatchService {
     };
   }
 
+  /// The item's measured size in centimetres as the backend's `size_*` form
+  /// fields; empty when the filter is off or the size can't be relied on.
+  static Map<String, String> sizeFields(FurnitureItem item, {MatchFilter filter = MatchFilter.none}) {
+    final size = item.dimensionsM;
+    if (!filter.size || size == null || !size.canFilterProducts) return const {};
+    String cm(double metres) => (metres * 100).toStringAsFixed(1);
+    return {
+      'size_width_cm': cm(size.widthM),
+      'size_depth_cm': cm(size.depthM),
+      'size_height_cm': cm(size.heightM),
+    };
+  }
+
   @override
   Future<List<ProductMatch>> matchesFor(
     FurnitureItem item, {
@@ -106,6 +128,7 @@ class BackendProductMatchService implements ProductMatchService {
         'label': item.label,
         'top_k': '$count',
         ...featureFields(item, filter: filter),
+        ...sizeFields(item, filter: filter),
         if (price?.min != null) 'min_price': '${price!.min}',
         if (price?.max != null) 'max_price': '${price!.max}',
         'image': MultipartFile.fromBytes(image, filename: 'item-${item.id}.png'),

@@ -53,6 +53,7 @@ class ProductMatch {
     required this.score,
     String? confidence,
     this.isSample = false,
+    this.fitsSize,
   }) : confidence = confidence ?? (score >= 0.75 ? 'high' : (score >= 0.65 ? 'medium' : 'low'));
 
   /// One entry of `matches` in the /match-products response.
@@ -78,8 +79,13 @@ class ProductMatch {
       url: text('url'),
       score: number('score') ?? 0,
       confidence: text('confidence'),
+      fitsSize: json['fits_size'] as bool?,
     );
   }
+
+  /// Whether the product is within the size filter's range of the detected
+  /// item; null when size wasn't filtered on.
+  final bool? fitsSize;
 
   /// "W 210 × D 90 × H 85 cm", or null when no dimension is known.
   String? get dimensionsLabel {
