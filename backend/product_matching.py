@@ -267,6 +267,21 @@ class MatchResult:
     below_threshold: int
 
 
+def _rerank_with_vlm(image: Image.Image, candidates: list[Candidate]) -> list[Candidate]:
+    """Reorder the best candidates with the vision model; the rest keep their
+    place behind them. Returns the list unchanged when the model isn't used."""
+    from app.services import vlm_rerank
+
+    if len(candidates) < 2 or not vlm_rerank.enabled():
+        return candidates
+    head, tail = candidates[: vlm_rerank.RERANK_POOL], candidates[vlm_rerank.RERANK_POOL :]
+    by_id = {str(c.row["unique_id"]): c for c in head}
+    order = vlm_rerank.rerank_ids(
+        image, list(by_id), {item: c.row.get("main_image") for item, c in by_id.items()}
+    )
+    return [by_id[item] for item in order] + tail
+
+
 def find_candidates(
     image: Image.Image,
     label: str,
@@ -282,14 +297,14 @@ def find_candidates(
     """Blocking part of a match (CLIP, Pinecone, Supabase); run it in a thread."""
     # Imported here so the app starts (and other endpoints work) even before
     # the matching dependencies/keys are set up on a machine.
-    from app.services.embedding import encode_image
+    from app.services.embedding import encode_image, pad_to_square
     from app.services.pinecone_client import query_similar
     from app.services.product_repo import fetch_products_by_ids
 
     threshold = settings.match_min_score if min_score is None else min_score
     # A type the user chose beats the one guessed from the label.
     furniture_type = furniture_type or label_to_type(label)
-    vector = encode_image(image)
+    vector = encode_image(pad_to_square(image))
 
     levels = build_filter_ladder(furniture_type, min_price, max_price, in_stock_only, extra_filter)
     result = MatchResult(furniture_type, levels[-1].name, [], 0)
@@ -298,6 +313,7 @@ def find_candidates(
         rows = fetch_products_by_ids([str(m["id"]) for m in matches])
         collapsed = collapse_products(matches, rows, target_width_cm)
         passing = [c for c in collapsed if c.score >= threshold]
+        passing = _rerank_with_vlm(image, passing)
         result = MatchResult(furniture_type, level.name, passing, len(collapsed) - len(passing))
         # Relax only when a level found nothing: two products of the right
         # type are better than five padded out with other types.
