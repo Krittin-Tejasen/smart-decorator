@@ -64,7 +64,7 @@ class _ResultsScreenState extends ConsumerState<ResultsScreen> {
                 ? 'Room data saved (${result.savedCount} of ${result.limit})'
                 : 'Room saved, but the scan data could not be saved: $scanProblem',
           ),
-          backgroundColor: scanProblem == null ? Colors.green : Colors.orange.shade800,
+          backgroundColor: scanProblem == null ? AppColors.success : AppColors.warning,
         ),
       );
     } on SaveLimitReachedException catch (e) {
@@ -83,7 +83,7 @@ class _ResultsScreenState extends ConsumerState<ResultsScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text('Save failed: $e'),
-          backgroundColor: Colors.red.shade800,
+          backgroundColor: AppColors.danger,
         ),
       );
     }
@@ -125,7 +125,7 @@ class _ResultsScreenState extends ConsumerState<ResultsScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text('Debug log save failed: $e'),
-          backgroundColor: Colors.red.shade800,
+          backgroundColor: AppColors.danger,
         ),
       );
     }
@@ -171,17 +171,8 @@ class _SaveDebugLogButton extends StatelessWidget {
     return SizedBox(
       width: double.infinity,
       child: OutlinedButton.icon(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: AppColors.muted,
-          side: BorderSide(color: AppColors.muted.withValues(alpha: 0.4)),
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-        icon: const Icon(Icons.bug_report_outlined, size: 18),
-        label: const Text(
-          'Save Debug Log',
-          style: TextStyle(fontSize: 14),
-        ),
+        icon: const Icon(Icons.bug_report_outlined, size: 20),
+        label: const Text('Save Debug Log'),
         onPressed: onPressed,
       ),
     );
@@ -204,23 +195,14 @@ class _SaveRoomButton extends StatelessWidget {
     return SizedBox(
       width: double.infinity,
       child: FilledButton.icon(
-        style: FilledButton.styleFrom(
-          backgroundColor: saved ? AppColors.sage : AppColors.sageDeep,
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
         icon: saving
             ? const SizedBox(
                 width: 18,
                 height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                child: CircularProgressIndicator(strokeWidth: 2.5, color: AppColors.muted),
               )
-            : Icon(saved ? Icons.check_circle : Icons.cloud_upload_rounded),
-        label: Text(
-          saving ? 'Saving…' : (saved ? 'Saved' : 'Save Room Data'),
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-        ),
+            : (saved ? const Icon(Icons.check, size: 22) : null),
+        label: Text(saving ? 'Saving…' : (saved ? 'Saved' : 'Save Room Data')),
         onPressed: (saving || saved) ? null : onPressed,
       ),
     );

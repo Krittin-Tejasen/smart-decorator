@@ -66,7 +66,7 @@ class AppState {
     this.matchedProducts = const [],
     this.segmentedFurniture = const [],
     this.uploadedImage,
-    this.selectedAiModel = AiModel.serverDefault,
+    this.selectedAiModel = AiModel.muse,
     this.isSavingDesign = false,
     this.designSaved = false,
     this.arCaptureState,
@@ -199,6 +199,10 @@ class AppStateNotifier
       selectedAiModel: state.selectedAiModel,
       isSavingDesign: state.isSavingDesign,
       designSaved: state.designSaved,
+      // The scan and photo belong to the room, not to the style.
+      arCaptureState: state.arCaptureState,
+      scanSpatialData: state.scanSpatialData,
+      scanCompleted: state.scanCompleted,
     );
   }
 
@@ -261,7 +265,10 @@ class AppStateNotifier
       selectedAiModel: state.selectedAiModel,
       isSavingDesign: state.isSavingDesign,
       designSaved: state.designSaved,
-      // arCaptureState intentionally cleared alongside image
+      // arCaptureState intentionally cleared alongside image; the room scan
+      // is separate and stays.
+      scanSpatialData: state.scanSpatialData,
+      scanCompleted: state.scanCompleted,
     );
   }
 

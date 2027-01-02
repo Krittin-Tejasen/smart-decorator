@@ -153,7 +153,7 @@ void main() {
       expect(find.byKey(const ValueKey('furniture-cutout')), findsNothing);
       expect(find.byKey(const ValueKey('furniture-crop')), findsNothing);
       expect(
-        find.descendant(of: find.byType(FurnitureSegmentCard), matching: find.byIcon(Icons.chair_rounded)),
+        find.descendant(of: find.byType(FurnitureSegmentCard), matching: find.byIcon(Icons.chair_outlined)),
         findsOneWidget,
       );
     });
@@ -283,9 +283,7 @@ void main() {
       // header: which item this page is about (the results page is still
       // underneath in the navigation stack, so look only inside this page)
       final page = find.byType(FurnitureMatchesScreen);
-      expect(find.descendant(of: page, matching: find.text('Sofa')), findsNWidgets(2),
-          reason: 'app bar title + header');
-      expect(find.text('Detected in your design'), findsOneWidget);
+      expect(find.descendant(of: page, matching: find.text('Sofa')), findsOneWidget);
       expect(find.descendant(of: page, matching: find.byKey(const ValueKey('furniture-crop'))), findsOneWidget);
 
       // nothing extracted -> no material/colour line is invented
@@ -467,7 +465,7 @@ void main() {
       source: 'gemini',
     );
 
-    Switch switchOf(WidgetTester tester, String key) => tester.widget<Switch>(find.byKey(ValueKey(key)));
+    FilterPill switchOf(WidgetTester tester, String key) => tester.widget<FilterPill>(find.byKey(ValueKey(key)));
 
     Future<ControlledService> openMatches(
       WidgetTester tester,
@@ -482,7 +480,7 @@ void main() {
       return service;
     }
 
-    testWidgets('both are sliding switches that start off, so the first search has no filter', (tester) async {
+    testWidgets('both start off, so the first search has no filter', (tester) async {
       final service = await openMatches(tester, furniture('sofa', features: withFeatures));
 
       expect(service.filters, [MatchFilter.none]);
@@ -520,7 +518,7 @@ void main() {
       expect(switchOf(tester, 'use-material').onChanged, isNull);
       expect(switchOf(tester, 'use-colour').value, isFalse);
       expect(switchOf(tester, 'use-size').onChanged, isNull);  // no size either
-      expect(find.text('Not available for this item'), findsNWidgets(3));
+      expect(find.byTooltip('Not available for this item'), findsNWidgets(3));
     });
 
     testWidgets('colour is available without a material guess, and not the other way round', (tester) async {
@@ -641,7 +639,12 @@ void main() {
     );
 
     Widget card(ProductMatch product, OpenProductLink open) =>
-        MaterialApp(home: Scaffold(body: ProductMatchCard(product: product, openLink: open)));
+        MaterialApp(
+          home: Scaffold(
+            // Half a phone wide, as on the page.
+            body: SizedBox(width: 170, child: ProductMatchCard(product: product, openLink: open)),
+          ),
+        );
 
     testWidgets('opens the product page', (tester) async {
       final opened = <Uri>[];

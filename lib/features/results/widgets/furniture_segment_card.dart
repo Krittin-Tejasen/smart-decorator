@@ -3,12 +3,16 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/services/product_match_service.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../shared/models/furniture_item.dart';
 import 'furniture_image.dart';
 
 /// One detected piece of furniture. Tapping it opens the page of products that
 /// match it ([onTap] overrides that, e.g. in tests).
 class FurnitureSegmentCard extends StatelessWidget {
+
+  static const width = 112.0;
+  static const imageHeight = 84.0;
 
   final FurnitureItem item;
   final VoidCallback? onTap;
@@ -21,64 +25,30 @@ class FurnitureSegmentCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.ink.withValues(alpha: 0.06),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-
-      // The ripple needs its own Material *above* the white decoration,
-      // otherwise the decoration paints over it and the tap looks dead.
+    return Semantics(
+      button: true,
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(AppRadius.photo),
           onTap: onTap ??
               () => context.push('/furniture-matches', extra: item),
-          child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // The grid fixes the card's height, so the image takes what is
-                // left after the label instead of forcing a square (which
-                // overflowed the card by several pixels).
-                Expanded(
-                  child: FurnitureImage(item: item),
-                ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(height: imageHeight, child: FurnitureImage(item: item, fit: BoxFit.cover)),
 
-                const SizedBox(height: 8),
+              const SizedBox(height: 8),
 
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        titleCase(item.label),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.ink,
-                        ),
-                      ),
-                    ),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: AppColors.muted,
-                    ),
-                  ],
-                ),
-              ],
-            ),
+              Text(
+                titleCase(item.label),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.text.labelMedium,
+              ),
+
+              const SizedBox(height: 6),
+            ],
           ),
         ),
       ),

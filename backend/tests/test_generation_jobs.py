@@ -3,7 +3,7 @@
 Run from backend/:  python -m unittest discover -s tests -v
 
 Every AI call (prompt composer, image providers, critic, segmentation) is
-patched out, so these never touch Gemini/Replicate and cost nothing.
+patched out, so these never touch Gemini/OpenRouter and cost nothing.
 """
 
 import asyncio

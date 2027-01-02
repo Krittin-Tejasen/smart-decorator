@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/services/product_match_service.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/photo_page.dart';
 import '../../../shared/models/furniture_item.dart';
 import '../../../shared/widgets/app_footer_nav.dart';
 import '../providers/furniture_matches_provider.dart';
@@ -21,101 +23,125 @@ class FurnitureMatchesScreen extends ConsumerWidget {
     final matches = ref.watch(furnitureMatchesProvider(item));
     final filter = ref.watch(matchFilterProvider);
     // A switch only counts for an item it is available for.
-    final filtering = (filter.colour && item.features.canFilterByColour) ||
+    final filtering =
+        (filter.colour && item.features.canFilterByColour) ||
         (filter.material && item.features.canFilterByMaterial);
     final isSample = matches.valueOrNull?.any((m) => m.isSample) ?? false;
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-
-      appBar: AppBar(
-        backgroundColor: AppColors.background,
-        title: Text(
-          titleCase(item.label),
-          style: const TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: AppColors.ink,
-          ),
-        ),
-      ),
-
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
+    return PhotoPage(
+      minPhoto: (MediaQuery.sizeOf(context).height * 0.32).clamp(200, 340),
+      bottomNavigationBar: const AppFooterNav(current: FooterTab.none),
+      photo: Stack(
+        fit: StackFit.expand,
         children: [
-          _DetectedHeader(item: item),
-
-          const SizedBox(height: 22),
-
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Matching products',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.ink,
-                  ),
+          // Fills the header, except a tall piece (a lamp), which would lose
+          // most of itself and is shown whole instead.
+          FurnitureImage(
+            item: item,
+            borderRadius: 0,
+            fit: item.features.aspectRatio < 0.8 ? BoxFit.contain : BoxFit.cover,
+          ),
+          SafeArea(
+            bottom: false,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: GlassPill(
+                  icon: Icons.arrow_back,
+                  tooltip: 'Back',
+                  onTap: () => Navigator.of(context).maybePop(),
                 ),
               ),
-              if (isSample) const _SampleBadge(),
-            ],
-          ),
-
-          if (isSample) ...[
-            const SizedBox(height: 10),
-            const _SampleNote(),
-          ],
-
-          if (!isSample) ...[
-            const SizedBox(height: 12),
-            _FilterSwitches(item: item),
-          ],
-
-          const SizedBox(height: 14),
-
-          matches.when(
-            loading: () => const _MatchesLoading(),
-            error: (error, stackTrace) => _MatchesError(
-              onRetry: () => ref.invalidate(furnitureMatchesProvider(item)),
             ),
-            data: (products) => products.isEmpty
-                ? _NoMatches(filtering: filtering)
-                : Column(
-                    children: [
-                      if (products.every((p) => p.fitsSize == false))
-                        const Padding(
-                          padding: EdgeInsets.only(bottom: 12),
-                          child: Text(
-                            'No product is within 15% of this size. Showing the closest ones.',
-                            key: ValueKey('no-size-fit'),
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 12, color: AppColors.brassDeep),
-                          ),
-                        ),
-                      for (final product in products) ...[
-                        ProductMatchCard(product: product),
-                        const SizedBox(height: 12),
-                      ],
-                    ],
-                  ),
           ),
         ],
       ),
+      panel: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _DetectedHeader(item: item),
 
-      bottomNavigationBar: const AppFooterNav(current: FooterTab.none),
+            if (!isSample) ...[const SizedBox(height: 16), _Filters(item: item)],
+
+            const SizedBox(height: 24),
+
+            Row(
+              children: [
+                Expanded(child: Text('Matching products', style: context.text.headlineSmall)),
+                if (isSample) Text('Sample data', style: context.text.labelMedium),
+              ],
+            ),
+
+            if (isSample) ...[const SizedBox(height: 4), const _SampleNote()],
+
+            const SizedBox(height: 14),
+
+            matches.when(
+              loading: () => const _MatchesLoading(),
+              error: (error, stackTrace) =>
+                  _MatchesError(onRetry: () => ref.invalidate(furnitureMatchesProvider(item))),
+              data: (products) => products.isEmpty
+                  ? _NoMatches(filtering: filtering)
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (products.every((p) => p.fitsSize == false))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: Text(
+                              'No product is within 15% of this size. Showing the closest ones.',
+                              key: const ValueKey('no-size-fit'),
+                              style: context.text.labelMedium?.copyWith(color: AppColors.warning),
+                            ),
+                          ),
+                        _Pairs(children: [for (final p in products) ProductMatchCard(product: p)]),
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
 
-/// "Colour" / "Material" switches: filter the matches by the item's colour and
-/// material. Unavailable when the item has none (or the model said the cut-out
-/// is not a real item, or the material has no catalog tag).
-class _FilterSwitches extends ConsumerWidget {
+/// Two columns whose rows are as tall as their content needs (so large system
+/// text never overflows a fixed cell, as it would in a grid).
+class _Pairs extends StatelessWidget {
+  final List<Widget> children;
+
+  const _Pairs({super.key, required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        for (var i = 0; i < children.length; i += 2) ...[
+          if (i > 0) const SizedBox(height: 22),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: children[i]),
+              const SizedBox(width: 12),
+              Expanded(child: i + 1 < children.length ? children[i + 1] : const SizedBox()),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Size / Colour / Material: filter the matches by what was measured on the
+/// item. One is unavailable when the item lacks it (or the model said the
+/// cut-out is not a real item, or the material has no catalog tag).
+class _Filters extends ConsumerWidget {
   final FurnitureItem item;
 
-  const _FilterSwitches({required this.item});
+  const _Filters({required this.item});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -124,60 +150,58 @@ class _FilterSwitches extends ConsumerWidget {
     final notifier = ref.read(matchFilterProvider.notifier);
     final canFilterBySize = item.dimensionsM?.canFilterProducts ?? false;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.ink.withValues(alpha: 0.08)),
-      ),
-      child: Column(
-        children: [
-          _SwitchRow(
-            switchKey: const ValueKey('use-size'),
-            title: 'Size',
-            subtitle: canFilterBySize
-                ? 'Only show products within 15% of the estimated size'
-                : 'Not available for this item',
-            value: filter.size && canFilterBySize,
-            onChanged: canFilterBySize ? (on) => notifier.update((s) => s.copyWith(size: on)) : null,
-          ),
-          Divider(height: 1, color: AppColors.ink.withValues(alpha: 0.08)),
-          _SwitchRow(
-            switchKey: const ValueKey('use-colour'),
-            title: 'Colour',
-            subtitle: features.canFilterByColour
-                ? "Only show products in this item's colour"
-                : 'Not available for this item',
-            value: filter.colour && features.canFilterByColour,
-            onChanged: features.canFilterByColour ? (on) => notifier.update((s) => s.copyWith(colour: on)) : null,
-          ),
-          Divider(height: 1, color: AppColors.ink.withValues(alpha: 0.08)),
-          _SwitchRow(
-            switchKey: const ValueKey('use-material'),
-            title: 'Material',
-            subtitle: features.canFilterByMaterial
-                ? "Only show products in this item's material"
-                : 'Not available for this item',
-            value: filter.material && features.canFilterByMaterial,
-            onChanged: features.canFilterByMaterial ? (on) => notifier.update((s) => s.copyWith(material: on)) : null,
-          ),
-        ],
-      ),
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        FilterPill(
+          key: const ValueKey('use-size'),
+          title: 'Size',
+          hint: canFilterBySize
+              ? 'Only show products within 15% of the estimated size'
+              : 'Not available for this item',
+          value: filter.size && canFilterBySize,
+          onChanged: canFilterBySize ? (on) => notifier.update((s) => s.copyWith(size: on)) : null,
+        ),
+        FilterPill(
+          key: const ValueKey('use-colour'),
+          title: 'Colour',
+          hint: features.canFilterByColour
+              ? "Only show products in this item's colour"
+              : 'Not available for this item',
+          value: filter.colour && features.canFilterByColour,
+          onChanged: features.canFilterByColour
+              ? (on) => notifier.update((s) => s.copyWith(colour: on))
+              : null,
+        ),
+        FilterPill(
+          key: const ValueKey('use-material'),
+          title: 'Material',
+          hint: features.canFilterByMaterial
+              ? "Only show products in this item's material"
+              : 'Not available for this item',
+          value: filter.material && features.canFilterByMaterial,
+          onChanged: features.canFilterByMaterial
+              ? (on) => notifier.update((s) => s.copyWith(material: on))
+              : null,
+        ),
+      ],
     );
   }
 }
 
-class _SwitchRow extends StatelessWidget {
-  final Key switchKey;
+/// An on/off filter. [hint] says what it does, or why it can't be used: on a
+/// long press, or on a plain tap when it is unavailable.
+class FilterPill extends StatelessWidget {
   final String title;
-  final String subtitle;
+  final String hint;
   final bool value;
   final ValueChanged<bool>? onChanged;
 
-  const _SwitchRow({
-    required this.switchKey,
+  const FilterPill({
+    super.key,
     required this.title,
-    required this.subtitle,
+    required this.hint,
     required this.value,
     required this.onChanged,
   });
@@ -185,42 +209,30 @@ class _SwitchRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onChanged != null;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: enabled ? AppColors.ink : AppColors.muted,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(subtitle, style: const TextStyle(fontSize: 11.5, color: AppColors.muted)),
-              ],
+    final color = value ? Colors.white : (enabled ? AppColors.ink : AppColors.faint);
+
+    return Tooltip(
+      message: hint,
+      triggerMode: enabled ? TooltipTriggerMode.longPress : TooltipTriggerMode.tap,
+      child: Semantics(
+        button: true,
+        toggled: value,
+        enabled: enabled,
+        child: Material(
+          color: value ? AppColors.ink : AppColors.wash,
+          shape: const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: enabled ? () => onChanged!(!value) : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [Text(title, style: context.text.labelMedium?.copyWith(color: color))],
+              ),
             ),
           ),
-          Switch(
-            key: switchKey,
-            value: value,
-            onChanged: onChanged,
-            thumbColor: const WidgetStatePropertyAll(Colors.white),
-            trackColor: WidgetStateProperty.resolveWith(
-              (states) => states.contains(WidgetState.disabled)
-                  ? AppColors.sandTint
-                  : states.contains(WidgetState.selected)
-                      ? AppColors.sage
-                      : AppColors.sand,
-            ),
-            trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -258,26 +270,22 @@ class _NoMatches extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 30),
+      padding: const EdgeInsets.symmetric(vertical: 24),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'No matching products found',
-            style: TextStyle(color: AppColors.muted),
-          ),
+          Text('No matching products found', style: context.text.titleMedium),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             'Nothing in the catalog looks close enough to this item.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: AppColors.muted),
+            style: context.text.bodySmall,
           ),
           if (filtering) ...[
             const SizedBox(height: 8),
-            const Text(
+            Text(
               'Try switching off the colour or material filter.',
-              key: ValueKey('filter-hint'),
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: AppColors.brassDeep),
+              key: const ValueKey('filter-hint'),
+              style: context.text.labelMedium?.copyWith(color: AppColors.warning),
             ),
           ],
         ],
@@ -305,135 +313,86 @@ class _DetectedHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final swatches = item.features.dominantColors
-        .map(_parse)
-        .whereType<Color>()
-        .toList();
+    final swatches = item.features.dominantColors.map(_parse).whereType<Color>().toList();
 
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.ink.withValues(alpha: 0.06),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 96,
-            height: 96,
-            child: FurnitureImage(item: item, borderRadius: 12),
-          ),
-
-          const SizedBox(width: 14),
-
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  titleCase(item.label),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.ink,
-                  ),
-                ),
-
-                const SizedBox(height: 2),
-
-                const Text(
-                  'Detected in your design',
-                  style: TextStyle(fontSize: 12, color: AppColors.muted),
-                ),
-
-                if (_traits != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    _traits!,
-                    key: const ValueKey('detected-traits'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: AppColors.ink),
-                  ),
-                ],
-
-                if (item.dimensionsM != null) ...[
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      const Icon(Icons.straighten_rounded,
-                          size: 13, color: AppColors.muted),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          describeDimensions(item.dimensionsM!),
-                          key: const ValueKey('detected-dimensions'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 12, color: AppColors.muted),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-
-                if (swatches.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      for (final color in swatches)
-                        Container(
-                          width: 18,
-                          height: 18,
-                          margin: const EdgeInsets.only(right: 6),
-                          decoration: BoxDecoration(
-                            color: color,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: AppColors.ink.withValues(alpha: 0.12),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                titleCase(item.label),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: context.text.headlineMedium,
+              ),
             ),
+            if (swatches.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(left: 12, top: 5),
+                child: _Swatches(colors: swatches),
+              ),
+          ],
+        ),
+
+        const SizedBox(height: 6),
+
+        if (_traits != null)
+          Text(
+            _traits!,
+            key: const ValueKey('detected-traits'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.bodyMedium?.copyWith(color: AppColors.muted),
           ),
-        ],
-      ),
+
+        if (item.dimensionsM != null)
+          Text(
+            describeDimensions(item.dimensionsM!),
+            key: const ValueKey('detected-dimensions'),
+            maxLines: 2,
+            style: context.text.bodyMedium?.copyWith(color: AppColors.muted),
+          ),
+      ],
     );
   }
 }
 
-class _SampleBadge extends StatelessWidget {
-  const _SampleBadge();
+/// The colors found in the item, as overlapping dots; outlined so a white one
+/// still shows.
+class _Swatches extends StatelessWidget {
+  final List<Color> colors;
+
+  const _Swatches({required this.colors});
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: AppColors.brassTint,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: const Text(
-        'Sample data',
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.bold,
-          color: AppColors.brassDeep,
-        ),
+    const size = 26.0, step = 19.0;
+    return SizedBox(
+      width: size + step * (colors.length - 1),
+      height: size,
+      child: Stack(
+        children: [
+          for (final (i, color) in colors.indexed)
+            Positioned(
+              left: step * i,
+              width: size,
+              height: size,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: color,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 2),
+                  // Only a near-white color needs an edge to be seen on the page.
+                  boxShadow: color.computeLuminance() > 0.85
+                      ? const [BoxShadow(color: Colors.black26, spreadRadius: 0.5)]
+                      : null,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -446,26 +405,10 @@ class _SampleNote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.sandTint,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: const Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.info_outline_rounded, size: 16, color: AppColors.muted),
-          SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'These are sample results that preview the layout, '
-              'not real catalog products.',
-              style: TextStyle(fontSize: 12, color: AppColors.muted, height: 1.35),
-            ),
-          ),
-        ],
-      ),
+    return Text(
+      'These are sample results that preview the layout, '
+      'not real catalog products.',
+      style: context.text.bodySmall,
     );
   }
 }
@@ -475,16 +418,17 @@ class _MatchesLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
+    return _Pairs(
       key: const ValueKey('matches-loading'),
       children: [
-        for (var i = 0; i < 3; i++)
-          Container(
-            height: 112,
-            margin: const EdgeInsets.only(bottom: 12),
-            decoration: BoxDecoration(
-              color: AppColors.sandTint,
-              borderRadius: BorderRadius.circular(16),
+        for (var i = 0; i < 4; i++)
+          AspectRatio(
+            aspectRatio: 1,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: AppColors.wash,
+                borderRadius: BorderRadius.circular(AppRadius.photo),
+              ),
             ),
           ),
       ],
@@ -503,16 +447,10 @@ class _MatchesError extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 24),
       child: Column(
         children: [
-          const Icon(Icons.error_outline_rounded, size: 28, color: AppColors.muted),
+          const Icon(Icons.error_outline, size: 28, color: AppColors.muted),
           const SizedBox(height: 10),
-          const Text(
-            'Could not load matching products',
-            style: TextStyle(fontSize: 13, color: AppColors.muted),
-          ),
-          TextButton(
-            onPressed: onRetry,
-            child: const Text('Try again'),
-          ),
+          Text('Could not load matching products', style: context.text.bodyMedium),
+          TextButton(onPressed: onRetry, child: const Text('Try again')),
         ],
       ),
     );

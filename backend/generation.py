@@ -9,11 +9,10 @@ POST /generate-room
   furniture segmentation on the result when segment=true.
 
 Image providers (chosen via AI_IMAGE_PROVIDER env var):
-  • gemini      — Gemini image generation (default)
-  • replicate   — Replicate (e.g. google/nano-banana-2)
-  • openrouter  — OpenRouter (model set by OPENROUTER_MODEL, e.g. Muse Image)
+  • openrouter  — OpenRouter (default; model set by OPENROUTER_MODEL, e.g. Muse Image)
+  • gemini      — Gemini image generation
   • mock        — echoes the uploaded photo with a watermark; no API call,
-                  used when Gemini/Replicate/OpenRouter credentials aren't set up yet
+                  used when OpenRouter/Gemini credentials aren't set up yet
 """
 
 import asyncio
@@ -400,45 +399,6 @@ def critic_retry_reminder(verdict: str) -> str:
     )
 
 
-def first_output_url(value: Any) -> str | None:
-    if isinstance(value, str) and (
-        value.startswith("http://")
-        or value.startswith("https://")
-        or value.startswith("data:image")
-    ):
-        return value
-
-    if isinstance(value, list):
-        for item in value:
-            output = first_output_url(item)
-            if output:
-                return output
-
-    if isinstance(value, dict):
-        for item in value.values():
-            output = first_output_url(item)
-            if output:
-                return output
-
-    return None
-
-
-async def fetch_output_as_data_url(client: httpx.AsyncClient, output_url: str, token: str) -> str:
-    if output_url.startswith("data:image"):
-        return output_url
-
-    # Only Replicate's API gets the token. Output files usually sit behind a
-    # pre-signed link, and storage rejects a request that carries both.
-    headers = {}
-    if httpx.URL(output_url).host == "api.replicate.com":
-        headers["Authorization"] = f"Bearer {token}"
-    response = await client.get(output_url, headers=headers)
-    response.raise_for_status()
-
-    mime_type = response.headers.get("content-type", "image/png").split(";")[0]
-    return build_data_url(response.content, mime_type)
-
-
 async def generate_with_gemini(prompt: str, image_bytes: bytes, mime_type: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image")
@@ -564,109 +524,11 @@ async def generate_with_openrouter(prompt: str, image_bytes: bytes, mime_type: s
     raise HTTPException(status_code=502, detail="OpenRouter did not return an image.")
 
 
-async def generate_with_replicate(prompt: str, image_bytes: bytes, mime_type: str) -> str:
-    token = os.getenv("REPLICATE_API_TOKEN")
-    model = os.getenv("REPLICATE_MODEL", "google/nano-banana-2")
-    image_input_field = os.getenv("REPLICATE_IMAGE_INPUT_FIELD", "image_input")
-    image_input_is_array = os.getenv("REPLICATE_IMAGE_INPUT_IS_ARRAY", "true").lower() == "true"
-    aspect_ratio = os.getenv("REPLICATE_ASPECT_RATIO", "match_input_image")
-    output_format = os.getenv("REPLICATE_OUTPUT_FORMAT", "png")
-
-    if not token:
-        raise HTTPException(
-            status_code=500,
-            detail="REPLICATE_API_TOKEN is not configured on the backend.",
-        )
-
-    image_data_url = build_data_url(image_bytes, mime_type)
-    image_value: str | list[str] = [image_data_url] if image_input_is_array else image_data_url
-    prediction_input: dict[str, Any] = {
-        "prompt": prompt,
-        "aspect_ratio": aspect_ratio,
-        "output_format": output_format,
-        image_input_field: image_value,
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=240) as client:
-            # Replicate throttles harder once account credit drops below $5
-            # (429, e.g. "reduced to 6 requests per minute") - the response
-            # names how long to wait, and it's typically only ~1s, so a
-            # short bounded retry here is enough. A real user hitting this
-            # mid-request shouldn't see a hard failure over a 1-second wait.
-            for retry_n in range(4):
-                response = await client.post(
-                    f"https://api.replicate.com/v1/models/{model}/predictions",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                        "Prefer": "wait=60",
-                    },
-                    json={"input": prediction_input},
-                )
-                if response.status_code != 429 or retry_n == 3:
-                    response.raise_for_status()
-                    break
-                retry_after = float(response.json().get("retry_after", 1))
-                print(f"Replicate rate-limited (429), retrying in {retry_after}s...")
-                await asyncio.sleep(retry_after)
-            prediction = response.json()
-
-            for _ in range(36):
-                status = prediction.get("status")
-
-                if status == "succeeded":
-                    output_url = first_output_url(prediction.get("output"))
-                    if not output_url:
-                        print(prediction)
-                        raise HTTPException(
-                            status_code=502,
-                            detail="Replicate succeeded but did not return an image.",
-                        )
-                    return await fetch_output_as_data_url(client, output_url, token)
-
-                if status in {"failed", "canceled"}:
-                    print(prediction)
-                    raise HTTPException(
-                        status_code=502,
-                        detail=f"Replicate generation {status}: {prediction.get('error')}",
-                    )
-
-                get_url = prediction.get("urls", {}).get("get")
-                if not get_url:
-                    print(prediction)
-                    raise HTTPException(
-                        status_code=502,
-                        detail="Replicate prediction did not include a polling URL.",
-                    )
-
-                await asyncio.sleep(5)
-                poll_response = await client.get(
-                    get_url,
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                poll_response.raise_for_status()
-                prediction = poll_response.json()
-
-    except HTTPException:
-        raise
-    except httpx.HTTPStatusError as exc:
-        print(exc.response.text)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Replicate generation failed: {exc.response.text}",
-        ) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Replicate generation failed: {exc}") from exc
-
-    raise HTTPException(status_code=504, detail="Replicate generation timed out.")
-
-
 async def generate_with_mock(room_type: str, style: str, color: str, source_image: Image.Image) -> str:
     """Echo the uploaded photo with a watermark instead of calling a paid AI provider.
 
     Lets the rest of the pipeline (upload, processing, results, history) be built and
-    tested without Gemini/Replicate credentials configured.
+    tested without OpenRouter/Gemini credentials configured.
     """
     await asyncio.sleep(1)
 
@@ -816,13 +678,11 @@ async def run_generate_room(
 
         # Client may pick a provider per-request (e.g. a model-selector UI);
         # falls back to the server's env default when not specified.
-        provider = (provider or os.getenv("AI_IMAGE_PROVIDER", "gemini")).lower()
+        provider = (provider or os.getenv("AI_IMAGE_PROVIDER", "openrouter")).lower()
 
         async def run_provider() -> str:
             if provider == "mock":
                 return await generate_with_mock(room_type, style, color, source_image)
-            if provider == "replicate":
-                return await generate_with_replicate(prompt, image_bytes, mime_type)
             if provider == "gemini":
                 return await generate_with_gemini(prompt, image_bytes, mime_type)
             if provider == "openrouter":

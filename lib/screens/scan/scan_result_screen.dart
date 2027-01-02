@@ -5,7 +5,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/constants/app_colors.dart';
 import '../../core/models/ar_capture_state.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/photo_page.dart';
 import '../../shared/providers/app_state_provider.dart';
 
 class ScanResultScreen extends ConsumerStatefulWidget {
@@ -153,143 +156,151 @@ class _ScanResultScreenState extends ConsumerState<ScanResultScreen> {
     final meshAnchors = snapshot?['meshAnchors'] as List?;
     final cornerCount = widget.data['cornerCount'] as int? ?? pts.length;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF111318),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF1A1D24),
-        foregroundColor: Colors.white,
-        title: const Text('Scan Result', style: TextStyle(color: Colors.white)),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.go('/home'),
+    return PhotoPage(
+      minPhoto: (MediaQuery.sizeOf(context).height * 0.42).clamp(240, 460),
+
+      // ── Floor plan: the room itself, as measured ─────────────────────
+      photo: ColoredBox(
+        color: AppColors.ink,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(0, 56, 0, 48),
+                child: pts.length >= 2
+                    ? CustomPaint(painter: _FloorPlanPainter(pts))
+                    : Center(
+                        child: Text(
+                          'Not enough points',
+                          style: context.text.bodyMedium?.copyWith(color: Colors.white),
+                        ),
+                      ),
+              ),
+            ),
+            SafeArea(
+              bottom: false,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 8, 20, 0),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Back',
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        onPressed: () => context.go('/home'),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          'Scan Result',
+                          style: context.text.titleMedium?.copyWith(color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: 16,
+              child: Text(
+                'Floor Plan  ($cornerCount corners)',
+                style: context.text.titleSmall?.copyWith(color: Colors.white),
+              ),
+            ),
+          ],
         ),
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
 
-            // ── Capture mode badge ─────────────────────────────────────
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _Badge(
-                  icon: isLidar ? Icons.radar : Icons.camera_alt,
-                  label: isLidar ? 'LiDAR Scan' : 'AR Scan',
-                  color: isLidar ? Colors.cyanAccent : Colors.orangeAccent,
-                ),
-                if (hasDepth)
-                  _Badge(
-                    icon: Icons.layers,
-                    label: 'Depth Map',
-                    color: Colors.purpleAccent,
-                  ),
-                if ((meshAnchors?.length ?? 0) > 0)
-                  _Badge(
-                    icon: Icons.grid_3x3,
-                    label: '${meshAnchors!.length} mesh anchors',
-                    color: Colors.greenAccent,
-                  ),
-              ],
-            ),
-
-            const SizedBox(height: 20),
-
-            // ── Room dimensions ────────────────────────────────────────
-            _SectionTitle('Room Dimensions'),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(child: _DimCard('Width', _fmt(dims.width), Icons.swap_horiz)),
-                const SizedBox(width: 8),
-                Expanded(child: _DimCard('Depth', _fmt(dims.depth), Icons.swap_vert)),
-                const SizedBox(width: 8),
-                Expanded(child: _DimCard('Height',
-                    dims.height > 0 ? _fmt(dims.height) : '—',
-                    Icons.height_rounded)),
-                const SizedBox(width: 8),
-                Expanded(child: _DimCard('Area', '${dims.area.toStringAsFixed(1)} m²', Icons.square_foot)),
-              ],
-            ),
-
-            const SizedBox(height: 20),
-
-            // ── Floor plan preview ─────────────────────────────────────
-            _SectionTitle('Floor Plan  ($cornerCount corners)'),
-            const SizedBox(height: 12),
-            Container(
-              height: 200,
-              decoration: BoxDecoration(
-                color: const Color(0xFF1A1D24),
-                borderRadius: BorderRadius.circular(16),
+      panel: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 22, 20, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // ── Room dimensions ──────────────────────────────────────
+              const _SectionTitle('Room Dimensions'),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(child: _Dimension('Width', _fmt(dims.width))),
+                  const SizedBox(width: 12),
+                  Expanded(child: _Dimension('Depth', _fmt(dims.depth))),
+                ],
               ),
-              child: pts.length >= 2
-                  ? ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
-                      child: CustomPaint(
-                        painter: _FloorPlanPainter(pts),
-                        child: const SizedBox.expand(),
-                      ),
-                    )
-                  : const Center(
-                      child: Text('Not enough points',
-                          style: TextStyle(color: Colors.white38))),
-            ),
-
-            // ── Depth map preview (LiDAR only) ─────────────────────────
-            if (hasDepth) ...[
-              const SizedBox(height: 20),
-              _SectionTitle('Depth Map (LiDAR)'),
-              const SizedBox(height: 12),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: Image.memory(
-                  Uint8List.fromList(
-                      base64Decode(snapshot!['depthMapPng'] as String)),
-                  fit: BoxFit.contain,
-                  width: double.infinity,
-                ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _Dimension('Height', dims.height > 0 ? _fmt(dims.height) : '—'),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(child: _Dimension('Area', '${dims.area.toStringAsFixed(1)} m²')),
+                ],
               ),
-            ],
 
-            // ── Raw data summary ───────────────────────────────────────
-            const SizedBox(height: 20),
-            _SectionTitle('Captured Data'),
-            const SizedBox(height: 12),
-            _InfoRow('Capture mode', captureMode),
-            _InfoRow('Corners marked', '$cornerCount'),
-            _InfoRow('Depth map', hasDepth ? 'Yes (LiDAR)' : 'No'),
-            _InfoRow('Mesh anchors', '${meshAnchors?.length ?? 0}'),
-            if (snapshot?['depthMinMeters'] != null)
-              _InfoRow('Depth range',
-                '${(snapshot!['depthMinMeters'] as num).toStringAsFixed(2)} m  –  '
-                '${(snapshot['depthMaxMeters'] as num).toStringAsFixed(2)} m'),
+              // ── Depth map preview (LiDAR only) ───────────────────────
+              if (hasDepth) ...[
+                const SizedBox(height: 28),
+                const _SectionTitle('Depth Map (LiDAR)'),
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(AppRadius.photo),
+                  child: Image.memory(
+                    Uint8List.fromList(base64Decode(snapshot!['depthMapPng'] as String)),
+                    fit: BoxFit.contain,
+                    width: double.infinity,
+                  ),
+                ),
+              ],
 
-            // ── Done button ────────────────────────────────────────────
-            const SizedBox(height: 28),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.cyanAccent,
-                  foregroundColor: Colors.black,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14)),
+              // ── Raw data summary ─────────────────────────────────────
+              const SizedBox(height: 28),
+              const _SectionTitle('Captured Data'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 16,
+                runSpacing: 4,
+                children: [
+                  _Badge(
+                    icon: isLidar ? Icons.radar : Icons.camera_alt,
+                    label: isLidar ? 'LiDAR Scan' : 'AR Scan',
+                  ),
+                  if (hasDepth) const _Badge(icon: Icons.layers, label: 'Depth Map'),
+                  if ((meshAnchors?.length ?? 0) > 0)
+                    _Badge(
+                      icon: Icons.grid_3x3,
+                      label: '${meshAnchors!.length} mesh anchors',
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              _InfoRow('Capture mode', captureMode),
+              _InfoRow('Corners marked', '$cornerCount'),
+              _InfoRow('Depth map', hasDepth ? 'Yes (LiDAR)' : 'No'),
+              _InfoRow('Mesh anchors', '${meshAnchors?.length ?? 0}'),
+              if (snapshot?['depthMinMeters'] != null)
+                _InfoRow(
+                  'Depth range',
+                  '${(snapshot!['depthMinMeters'] as num).toStringAsFixed(2)} m  –  '
+                      '${(snapshot['depthMaxMeters'] as num).toStringAsFixed(2)} m',
                 ),
-                icon: const Icon(Icons.check_rounded),
-                label: const Text(
-                  'Done',
-                  style: TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.bold),
-                ),
+
+              // ── Done button ──────────────────────────────────────────
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                icon: const Icon(Icons.check),
+                label: const Text('Done'),
                 onPressed: _confirmDone,
               ),
-            ),
-            const SizedBox(height: 32),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -307,53 +318,36 @@ class _SectionTitle extends StatelessWidget {
   final String text;
   const _SectionTitle(this.text);
   @override
-  Widget build(BuildContext context) => Text(text,
-      style: const TextStyle(
-          color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600,
-          letterSpacing: 0.8));
+  Widget build(BuildContext context) => Text(text, style: context.text.headlineSmall);
 }
 
 class _Badge extends StatelessWidget {
   final IconData icon;
   final String label;
-  final Color color;
-  const _Badge({required this.icon, required this.label, required this.color});
+  const _Badge({required this.icon, required this.label});
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.15),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: color.withValues(alpha: 0.5)),
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, color: color, size: 14),
-          const SizedBox(width: 5),
-          Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
-        ]),
-      );
+  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 18, color: AppColors.ink),
+        const SizedBox(width: 6),
+        Flexible(child: Text(label, style: context.text.labelMedium)),
+      ]);
 }
 
-class _DimCard extends StatelessWidget {
+class _Dimension extends StatelessWidget {
   final String label, value;
-  final IconData icon;
-  const _DimCard(this.label, this.value, this.icon);
+  const _Dimension(this.label, this.value);
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1A1D24),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Column(children: [
-          Icon(icon, color: Colors.white38, size: 18),
-          const SizedBox(height: 6),
-          Text(value,
-              style: const TextStyle(
-                  color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 2),
-          Text(label, style: const TextStyle(color: Colors.white38, fontSize: 11)),
-        ]),
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: context.text.bodySmall),
+          // Scaled down rather than wrapped when the system text is large.
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, maxLines: 1, style: context.text.headlineMedium),
+          ),
+        ],
       );
 }
 
@@ -364,11 +358,11 @@ class _InfoRow extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 5),
         child: Row(children: [
-          Text(label, style: const TextStyle(color: Colors.white54, fontSize: 13)),
-          const Spacer(),
-          Text(value,
-              style: const TextStyle(
-                  color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500)),
+          Expanded(
+            child: Text(label, style: context.text.bodyMedium?.copyWith(color: AppColors.muted)),
+          ),
+          const SizedBox(width: 12),
+          Text(value, style: context.text.titleSmall),
         ]),
       );
 }
@@ -394,19 +388,25 @@ class _FloorPlanPainter extends CustomPainter {
     final rangeY = (maxY - minY).abs().clamp(0.001, double.infinity);
     const pad = 24.0;
 
-    Offset toCanvas(Offset p) => Offset(
-          pad + (p.dx - minX) / rangeX * (size.width - pad * 2),
-          pad + (p.dy - minY) / rangeY * (size.height - pad * 2),
-        );
+    // One scale for both axes, so the room keeps its real proportions.
+    final scale = math.min(
+      (size.width - pad * 2) / rangeX,
+      (size.height - pad * 2) / rangeY,
+    );
+    final left = (size.width - rangeX * scale) / 2;
+    final top = (size.height - rangeY * scale) / 2;
+
+    Offset toCanvas(Offset p) =>
+        Offset(left + (p.dx - minX) * scale, top + (p.dy - minY) * scale);
 
     final fill = Paint()
-      ..color = Colors.cyanAccent.withValues(alpha: 0.08)
+      ..color = Colors.white.withValues(alpha: 0.14)
       ..style = PaintingStyle.fill;
     final stroke = Paint()
-      ..color = Colors.cyanAccent
+      ..color = Colors.white
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
-    final dot = Paint()..color = Colors.yellowAccent;
+    final dot = Paint()..color = Colors.white;
 
     final path = Path()..moveTo(toCanvas(points.first).dx, toCanvas(points.first).dy);
     for (final p in points.skip(1)) {
