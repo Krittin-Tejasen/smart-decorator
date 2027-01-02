@@ -67,9 +67,8 @@ class AIGenerationService {
       'room_type': request.roomType,
       'style': request.style,
       'color': request.color,
-      // Omitted entirely (not sent as a literal "null" string) when the
-      // user hasn't picked a specific model - the backend then falls back
-      // to its own AI_IMAGE_PROVIDER env setting.
+      // Left out entirely when a caller sets none, so the backend uses its
+      // own AI_IMAGE_PROVIDER setting.
       if (request.provider != null) 'provider': request.provider,
       'segment': 'true',
       'image': await MultipartFile.fromFile(

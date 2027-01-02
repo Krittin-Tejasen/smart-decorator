@@ -23,7 +23,7 @@ A Flutter application that helps users visualize and design their room by scanni
 | Fonts | Google Fonts |
 | Animations | flutter_animate |
 | Backend | FastAPI (Python) |
-| Image Generation | Gemini / Replicate (nano-banana) |
+| Image Generation | OpenRouter (Muse Image, default) / Gemini |
 | Furniture Segmentation | Grounding DINO + SAM 2 (local, PyTorch/Transformers) with Gemini Vision fallback |
 
 ## Project Structure

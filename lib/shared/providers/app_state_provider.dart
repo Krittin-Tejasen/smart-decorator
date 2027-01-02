@@ -66,7 +66,7 @@ class AppState {
     this.matchedProducts = const [],
     this.segmentedFurniture = const [],
     this.uploadedImage,
-    this.selectedAiModel = AiModel.serverDefault,
+    this.selectedAiModel = AiModel.muse,
     this.isSavingDesign = false,
     this.designSaved = false,
     this.arCaptureState,
