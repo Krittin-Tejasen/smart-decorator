@@ -1,32 +1,36 @@
 import 'package:flutter/material.dart';
 
+/// The app's palette, named by role. Deliberately only black, white and greys:
+/// every color on screen comes from a room photo or from a color the user can
+/// pick.
 class AppColors {
-  static const background = Color(0xFFF5F3ED);
+  static const background = Colors.white;
 
-  static const primary = Color(0xFF5F7F7B);
+  /// Neutral fill behind photos, placeholders and disabled controls.
+  static const wash = Color(0xFFEEEFF0);
 
-  static const darkText = Color(0xFF2D2D2D);
+  static const line = Color(0xFFE0E2E3);
 
-  static const lightCard = Color(0xFFE7E4DF);
+  /// Outline of something you can tap (3:1 on white).
+  static const outline = Color(0xFF8B8F92);
 
-  static const beige = Color(0xFFCDBEAF);
+  static const ink = Colors.black;
+  static const muted = Color(0xFF55595C);
 
-  static const white = Colors.white;
+  /// Choices that are not picked. Large text and icons only (3:1 on white).
+  static const faint = Color(0xFF909497);
 
-  // Redesign palette (2026) - deepened/extended version of the colors above.
-  static const ink = Color(0xFF262420);
-  static const muted = Color(0xFF8A8477);
+  /// Dark glass behind controls that sit on a photo.
+  static const glass = Color(0x7A141414);
 
-  static const sage = Color(0xFF52716C);
-  static const sageDeep = Color(0xFF2F433D);
-  static const sageTint = Color(0xFFE3E9E6);
+  static const success = Color(0xFF1D6B43);
+  static const warning = Color(0xFF8A4B00);
+  static const danger = Color(0xFFB3261E);
+}
 
-  static const sand = Color(0xFFDED2BE);
-  static const sandTint = Color(0xFFF1EBE0);
-
-  static const brass = Color(0xFFC6883A);
-  static const brassDeep = Color(0xFF8C5F24);
-  static const brassTint = Color(0xFFF6E9D5);
-
-  static const surface = Colors.white;
+/// Corner radii for thumbnails and panels. Large photos run to the screen edge
+/// and buttons are pills, so neither needs one.
+class AppRadius {
+  static const photo = 8.0;
+  static const panel = 12.0;
 }

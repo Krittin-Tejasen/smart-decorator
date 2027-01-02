@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../core/constants/app_colors.dart';
+
 class ManualBuilderView extends StatefulWidget {
   const ManualBuilderView({super.key});
 
@@ -21,8 +23,8 @@ class _ManualBuilderViewState extends State<ManualBuilderView> {
               width: width * 40, // อัตราส่วนจำลอง (1 เมตร = 40 pixels)
               height: length * 40,
               decoration: BoxDecoration(
-                color: Colors.blue.withValues(alpha: 0.2),
-                border: Border.all(color: Colors.blue, width: 2),
+                color: AppColors.ink.withValues(alpha: 0.08),
+                border: Border.all(color: AppColors.ink, width: 2),
               ),
               child: Center(
                 child: Text('${width.toStringAsFixed(1)}m x ${length.toStringAsFixed(1)}m',

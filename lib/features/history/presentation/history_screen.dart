@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,6 +7,8 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/services/design_repository.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/photo_page.dart';
 import '../../../shared/models/design_labels.dart';
 import '../../../shared/models/saved_design.dart';
 import '../../../shared/widgets/app_footer_nav.dart';
@@ -64,12 +68,10 @@ class HistoryScreen extends ConsumerWidget {
     final limit = ref.watch(designRepositoryProvider).maxSavedDesigns;
 
     return Scaffold(
-      backgroundColor: AppColors.background,
-
       appBar: AppBar(
-        backgroundColor: AppColors.background,
+        titleSpacing: 4,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded, color: AppColors.ink),
+          icon: const Icon(Icons.arrow_back),
           onPressed: () {
             if (context.canPop()) {
               context.pop();
@@ -78,17 +80,10 @@ class HistoryScreen extends ConsumerWidget {
             }
           },
         ),
-        title: const Text(
-          'History',
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: AppColors.ink,
-          ),
-        ),
+        title: const Text('History'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh_rounded, color: AppColors.ink),
+            icon: const Icon(Icons.refresh),
             onPressed: () => ref.invalidate(savedDesignsProvider),
           ),
         ],
@@ -98,21 +93,17 @@ class HistoryScreen extends ConsumerWidget {
         data: (designs) => designs.isEmpty
             ? const _EmptyHistory()
             : ListView.builder(
-                padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
+                padding: EdgeInsets.zero,
                 // One extra row on top: how full the saved rooms are.
                 itemCount: designs.length + 1,
                 itemBuilder: (context, index) {
                   if (index == 0) {
                     return Padding(
-                      padding: const EdgeInsets.only(bottom: 12, left: 2),
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
                       child: Text(
                         '${designs.length} of $limit saved rooms',
                         key: const ValueKey('saved-count'),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.muted,
-                        ),
+                        style: context.text.bodySmall,
                       ),
                     );
                   }
@@ -134,6 +125,8 @@ class HistoryScreen extends ConsumerWidget {
   }
 }
 
+/// A saved room, edge to edge: there are only a few (there is a cap), so each
+/// gets a large photo.
 class _HistoryCard extends ConsumerWidget {
   final SavedDesign item;
   final VoidCallback onTap;
@@ -145,153 +138,71 @@ class _HistoryCard extends ConsumerWidget {
     required this.onDelete,
   });
 
-  IconData get _roomIcon {
-    final key = item.roomType.toLowerCase();
-    if (key.contains('bed')) return Icons.bed_rounded;
-    if (key.contains('dining') || key.contains('table')) return Icons.table_restaurant_rounded;
-    if (key.contains('kitchen')) return Icons.kitchen_rounded;
-    if (key.contains('office')) return Icons.work_rounded;
-    return Icons.weekend_rounded;
-  }
-
-  Color get _tileColor {
-    final key = item.style.toLowerCase();
-    if (key.contains('luxury')) return const Color(0xFFEFE1C9);
-    if (key.contains('industrial') || key.contains('loft')) return AppColors.lightCard;
-    return AppColors.sageTint;
-  }
-
-  Color get _tileIconColor {
-    final key = item.style.toLowerCase();
-    if (key.contains('luxury')) return AppColors.brassDeep;
-    if (key.contains('industrial') || key.contains('loft')) return AppColors.ink;
-    return AppColors.sageDeep;
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final imageUrl = ref.watch(savedImageUrlProvider(item.generatedImagePath));
-    final icon = Icon(_roomIcon, size: 26, color: _tileIconColor);
+    const empty = ColoredBox(color: AppColors.muted);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
+    Text line(String text, TextStyle? style) =>
+        Text(text, style: style?.copyWith(color: Colors.white));
 
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.ink.withValues(alpha: 0.06),
-            blurRadius: 16,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-
-      // The ripple needs a Material above the white decoration.
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
-            child: Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    width: 58,
-                    height: 58,
-                    color: _tileColor,
-                    child: imageUrl.when(
-                      data: (url) => Image.network(
-                        url,
-                        fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) => Center(child: icon),
-                        loadingBuilder: (context, child, progress) =>
-                            progress == null ? child : Center(child: icon),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: SizedBox(
+        height: math.max(270, 200 * MediaQuery.textScalerOf(context).scale(1)),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: imageUrl.when(
+                data: (url) => Image.network(
+                  url,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) => empty,
+                  loadingBuilder: (context, child, progress) => progress == null ? child : empty,
+                ),
+                loading: () => empty,
+                error: (error, stackTrace) => empty,
+              ),
+            ),
+            const Positioned.fill(child: PhotoShade(top: 0.15, bottom: 0.75)),
+            Positioned.fill(
+              child: Semantics(
+                button: true,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    onTap: onTap,
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            line(roomTypeTitle(item.roomType), context.text.headlineMedium),
+                            const SizedBox(height: 2),
+                            line('Style: ${styleTitle(item.style)}', context.text.titleSmall),
+                            line(formatSavedAt(item.createdAt), context.text.bodySmall),
+                          ],
+                        ),
                       ),
-                      loading: () => Center(child: icon),
-                      error: (error, stackTrace) => Center(child: icon),
                     ),
                   ),
                 ),
-
-                const SizedBox(width: 14),
-
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        roomTypeTitle(item.roomType),
-                        style: const TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.ink,
-                        ),
-                      ),
-
-                      const SizedBox(height: 6),
-
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          _Chip(
-                            label: 'Style: ${styleTitle(item.style)}',
-                            bg: _tileColor,
-                            fg: _tileIconColor,
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 6),
-
-                      Text(
-                        formatSavedAt(item.createdAt),
-                        style: const TextStyle(fontSize: 11, color: AppColors.muted),
-                      ),
-                    ],
-                  ),
-                ),
-
-                IconButton(
-                  key: ValueKey('delete-${item.id}'),
-                  tooltip: 'Delete',
-                  icon: const Icon(Icons.delete_outline_rounded, color: AppColors.muted),
-                  onPressed: onDelete,
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Chip extends StatelessWidget {
-  final String label;
-  final Color bg;
-  final Color fg;
-  const _Chip({required this.label, required this.bg, required this.fg});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w600,
-          color: fg,
+            Positioned(
+              top: 12,
+              right: 12,
+              child: GlassPill(
+                key: ValueKey('delete-${item.id}'),
+                icon: Icons.delete_outline,
+                tooltip: 'Delete',
+                onTap: onDelete,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -303,35 +214,22 @@ class _EmptyHistory extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 64,
-            height: 64,
-            decoration: const BoxDecoration(
-              color: AppColors.sandTint,
-              shape: BoxShape.circle,
+    return Align(
+      alignment: Alignment.topLeft,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 32, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('No Design History Yet', style: context.text.headlineSmall),
+            const SizedBox(height: 6),
+            Text(
+              'Tap Save Room Data on a generated design to save it here',
+              style: context.text.bodyMedium?.copyWith(color: AppColors.muted),
             ),
-            child: const Icon(Icons.history_rounded, size: 28, color: AppColors.muted),
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            'No Design History Yet',
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.bold,
-              color: AppColors.ink,
-            ),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Tap Save Room Data on a generated design to save it here',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: AppColors.muted),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -349,12 +247,12 @@ class _HistoryError extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.error_outline_rounded, size: 28, color: AppColors.muted),
+            const Icon(Icons.error_outline, size: 28, color: AppColors.muted),
             const SizedBox(height: 10),
             Text(
               'Could not load history:\n$message',
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 12, color: AppColors.muted),
+              style: context.text.bodyMedium,
             ),
           ],
         ),

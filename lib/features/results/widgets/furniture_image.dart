@@ -6,11 +6,11 @@ import '../../../core/constants/app_colors.dart';
 import '../../../shared/models/furniture_item.dart';
 import '../../../shared/utils/data_url.dart';
 
-/// A detected furniture item on the app's sand-coloured tile.
+/// A detected furniture item on the app's neutral tile.
 ///
 /// By default the item's rectangular crop (its bounding box, background kept)
 /// is shown whole on the tile: scaled down to fit, never cropped, so a wide
-/// sofa or a tall lamp is seen full-length with sand-coloured space around it
+/// sofa or a tall lamp is seen full-length with neutral space around it
 /// (filling the tile instead cut the sides off wide items). The cut-out (transparent background, from the SAM 2 mask) is
 /// available with [preferCutout], but the app doesn't use it: on large or
 /// partly hidden pieces (a sofa behind a coffee table, a rug) the mask comes
@@ -21,11 +21,16 @@ class FurnitureImage extends StatefulWidget {
   final double borderRadius;
   final bool preferCutout;
 
+  /// How the crop sits in its space: whole by default, or filling it
+  /// ([BoxFit.cover]) where the picture is only a pointer to the item.
+  final BoxFit fit;
+
   const FurnitureImage({
     super.key,
     required this.item,
-    this.borderRadius = 10,
+    this.borderRadius = AppRadius.photo,
     this.preferCutout = false,
+    this.fit = BoxFit.contain,
   });
 
   @override
@@ -58,7 +63,7 @@ class _FurnitureImageState extends State<FurnitureImage> {
   }
 
   Widget _fallbackIcon() => const Center(
-        child: Icon(Icons.chair_rounded, size: 26, color: AppColors.muted),
+        child: Icon(Icons.chair_outlined, size: 28, color: AppColors.muted),
       );
 
   @override
@@ -76,15 +81,12 @@ class _FurnitureImageState extends State<FurnitureImage> {
         ),
       );
     } else if (_crop != null) {
-      content = Padding(
-        padding: const EdgeInsets.all(8),
-        child: Image.memory(
-          _crop!,
-          key: const ValueKey('furniture-crop'),
-          fit: BoxFit.contain,
-          gaplessPlayback: true,
-          errorBuilder: (context, error, stackTrace) => _fallbackIcon(),
-        ),
+      content = Image.memory(
+        _crop!,
+        key: const ValueKey('furniture-crop'),
+        fit: widget.fit,
+        gaplessPlayback: true,
+        errorBuilder: (context, error, stackTrace) => _fallbackIcon(),
       );
     } else {
       content = _fallbackIcon();
@@ -93,7 +95,7 @@ class _FurnitureImageState extends State<FurnitureImage> {
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),
       child: ColoredBox(
-        color: AppColors.sandTint,
+        color: AppColors.wash,
         child: SizedBox.expand(child: content),
       ),
     );

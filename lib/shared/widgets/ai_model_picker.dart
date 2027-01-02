@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../core/constants/app_colors.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/photo_page.dart';
 import '../models/ai_model.dart';
 
-/// A compact "Model: X ▾" pill, in the style of Claude's model picker -
-/// tapping it opens a bottom sheet to pick which AI image-generation
-/// provider /generate-room should use for this request.
+/// A compact "X ▾" pill, made to sit on a photo - tapping it opens a bottom sheet to pick which AI
+/// image-generation provider /generate-room should use for this request.
 class AiModelPicker extends StatelessWidget {
   final AiModel selected;
   final ValueChanged<AiModel> onSelected;
@@ -19,111 +20,28 @@ class AiModelPicker extends StatelessWidget {
   Future<void> _openPicker(BuildContext context) async {
     final picked = await showModalBottomSheet<AiModel>(
       context: context,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 14),
-                    decoration: BoxDecoration(
-                      color: AppColors.muted.withValues(alpha: 0.3),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text('AI Model', style: ctx.text.titleLarge),
+              ),
+              for (final model in AiModel.all)
+                _ModelRow(
+                  model: model,
+                  selected: model.providerValue == selected.providerValue,
+                  onTap: () => Navigator.of(ctx).pop(model),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    'AI Model',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.6,
-                      color: AppColors.ink,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                ...AiModel.all.map((model) {
-                  final isSelected = model.providerValue == selected.providerValue;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () => Navigator.of(ctx).pop(model),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? AppColors.sageTint
-                                  : AppColors.sandTint,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              _iconFor(model),
-                              size: 17,
-                              color: isSelected
-                                  ? AppColors.sageDeep
-                                  : AppColors.brassDeep,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  model.title,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppColors.ink,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  model.subtitle,
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: AppColors.muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (isSelected)
-                            const Icon(
-                              Icons.check_rounded,
-                              size: 20,
-                              color: AppColors.sageDeep,
-                            ),
-                        ],
-                      ),
-                    ),
-                  );
-                }),
-              ],
-            ),
+              const SizedBox(height: 8),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
 
     if (picked != null) {
@@ -131,55 +49,55 @@ class AiModelPicker extends StatelessWidget {
     }
   }
 
-  IconData _iconFor(AiModel model) {
-    switch (model.providerValue) {
-      case 'mock':
-        return Icons.visibility_outlined;
-      case 'replicate':
-        return Icons.bolt_rounded;
-      case 'gemini':
-        return Icons.auto_awesome_rounded;
-      case 'openrouter':
-        return Icons.palette_outlined;
-      default:
-        return Icons.tune_rounded;
-    }
+  @override
+  Widget build(BuildContext context) {
+    return GlassPill(
+      label: selected.title,
+      icon: Icons.keyboard_arrow_down,
+      onTap: () => _openPicker(context),
+    );
   }
+}
+
+class _ModelRow extends StatelessWidget {
+  final AiModel model;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ModelRow({
+    required this.model,
+    required this.selected,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: () => _openPicker(context),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: AppColors.muted.withValues(alpha: 0.25),
-            width: 1,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(_iconFor(selected), size: 15, color: AppColors.brassDeep),
-            const SizedBox(width: 6),
-            Text(
-              selected.title,
-              style: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: AppColors.ink,
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(model.title, style: context.text.titleMedium),
+                    const SizedBox(height: 2),
+                    Text(model.subtitle, style: context.text.bodySmall),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(width: 4),
-            const Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 16,
-              color: AppColors.muted,
-            ),
-          ],
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 24,
+                child: selected ? const Icon(Icons.check, size: 24, color: AppColors.ink) : null,
+              ),
+            ],
+          ),
         ),
       ),
     );

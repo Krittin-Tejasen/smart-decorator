@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../shared/models/product_match.dart';
 
 /// Opens a product's shop page outside the app. Replaceable in tests.
@@ -9,8 +10,8 @@ typedef OpenProductLink = Future<bool> Function(Uri url);
 
 Future<bool> _openInBrowser(Uri url) => launchUrl(url, mode: LaunchMode.externalApplication);
 
-/// One proposed product for a detected piece of furniture: photo (or a
-/// category icon when there is none), name, price, size, colour/material, how
+/// One proposed product for a detected piece of furniture, half a page wide:
+/// photo (or a category icon when there is none), name, price, size, colour/material, how
 /// closely it matches, and a link to buy it.
 class ProductMatchCard extends StatelessWidget {
   final ProductMatch product;
@@ -62,16 +63,15 @@ class ProductMatchCard extends StatelessWidget {
   Widget _photo() {
     final url = product.imageUrl;
     final placeholder = Center(
-      child: Icon(_icon, size: 30, color: AppColors.brassDeep),
+      child: Icon(_icon, size: 32, color: AppColors.muted),
     );
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(AppRadius.photo),
       child: ColoredBox(
-        color: AppColors.sandTint,
-        child: SizedBox(
-          width: 88,
-          height: 88,
+        color: AppColors.wash,
+        child: AspectRatio(
+          aspectRatio: 1.12,
           child: url == null || url.isEmpty
               ? placeholder
               : Image.network(
@@ -93,119 +93,59 @@ class ProductMatchCard extends StatelessWidget {
       if (product.material != null) product.material!,
     ].join(' · ');
 
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.ink.withValues(alpha: 0.06),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _photo(),
+
+        const SizedBox(height: 10),
+
+        Text(
+          product.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: context.text.labelMedium,
+        ),
+
+        Text(formatBaht(product.price), style: context.text.headlineSmall),
+
+        const SizedBox(height: 4),
+
+        if (dimensions != null) Text(dimensions, style: context.text.bodySmall),
+
+        if (details.isNotEmpty)
+          Text(
+            details,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.bodySmall,
           ),
-        ],
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _photo(),
 
-          const SizedBox(width: 12),
+        // No stock note: the catalogue's in_stock flag is often wrong (shows
+        // "out of stock" for products still on sale), so the shop page is the
+        // place to check.
+        Wrap(
+          spacing: 8,
+          children: [
+            Text(product.scoreLabel, style: context.text.bodySmall),
+            Text(product.confidenceLabel, style: context.text.bodySmall),
+            if (product.isSample) Text('Sample', style: context.text.bodySmall),
+          ],
+        ),
 
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  product.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.ink,
-                  ),
-                ),
-
-                const SizedBox(height: 4),
-
-                Text(
-                  formatBaht(product.price),
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.sageDeep,
-                  ),
-                ),
-
-                if (dimensions != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    dimensions,
-                    style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
-                  ),
-                ],
-
-                if (details.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    details,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11.5, color: AppColors.muted),
-                  ),
-                ],
-
-                const SizedBox(height: 8),
-
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _Chip(
-                      label: product.scoreLabel,
-                      background: AppColors.brassTint,
-                      foreground: AppColors.brassDeep,
-                    ),
-                    _Chip(
-                      label: product.confidenceLabel,
-                      background: product.confidence == 'high' ? AppColors.sageTint : AppColors.sandTint,
-                      foreground: product.confidence == 'high' ? AppColors.sageDeep : AppColors.muted,
-                    ),
-                    // No stock chip: the catalogue's in_stock flag is often wrong
-                    // (shows "out of stock" for products still on sale), so the
-                    // shop page is the place to check.
-                    if (product.isSample)
-                      const _Chip(
-                        label: 'Sample',
-                        background: AppColors.sandTint,
-                        foreground: AppColors.muted,
-                      ),
-                  ],
-                ),
-
-                if (shopUrl != null)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      key: const ValueKey('product-store-link'),
-                      onPressed: () => _open(context, shopUrl),
-                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                      label: Text('View at ${_storeName(shopUrl)}'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: AppColors.sageDeep,
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(0, 32),
-                        textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ),
-              ],
+        if (shopUrl != null)
+          TextButton.icon(
+            key: const ValueKey('product-store-link'),
+            onPressed: () => _open(context, shopUrl),
+            iconAlignment: IconAlignment.end,
+            icon: const Icon(Icons.open_in_new, size: 16),
+            label: Text('View at ${_storeName(shopUrl)}'),
+            style: TextButton.styleFrom(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(0, 44),
             ),
           ),
-        ],
-      ),
+      ],
     );
   }
 }
@@ -214,35 +154,4 @@ class ProductMatchCard extends StatelessWidget {
 String _storeName(Uri url) {
   final host = url.host.replaceFirst(RegExp(r'^www\.'), '');
   return host.startsWith('ikea.') ? 'IKEA' : host;
-}
-
-class _Chip extends StatelessWidget {
-  final String label;
-  final Color background;
-  final Color foreground;
-
-  const _Chip({
-    required this.label,
-    required this.background,
-    required this.foreground,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w600,
-          color: foreground,
-        ),
-      ),
-    );
-  }
 }

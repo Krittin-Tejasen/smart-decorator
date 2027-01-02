@@ -1,4 +1,7 @@
 import 'dart:io' show File, Platform;
+import 'dart:math' as math;
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,7 +9,9 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/models/ar_capture_state.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_icons.dart';
+import '../../../core/widgets/photo_page.dart';
 import '../../../screens/views/ar_photo_capture_view.dart';
 import '../../../shared/providers/app_state_provider.dart';
 import '../../../shared/models/design_style.dart';
@@ -14,6 +19,91 @@ import '../../../shared/models/color_option.dart';
 import '../../../shared/models/room_type.dart';
 import '../../../shared/widgets/app_footer_nav.dart';
 import '../../../shared/widgets/ai_model_picker.dart';
+
+// Room Types the app supports
+final _roomTypes = [
+  RoomType(id: 'bedroom', title: 'Bedroom', icon: Icons.bed_outlined),
+
+  RoomType(id: 'living_room', title: 'Living Room', icon: Icons.weekend_outlined),
+
+  RoomType(id: 'dining_room', title: 'Dining Room', icon: Icons.table_restaurant_outlined),
+
+  RoomType(id: 'kitchen', title: 'Kitchen', icon: Icons.kitchen_outlined),
+
+  RoomType(id: 'home_office', title: 'Home Office', icon: Icons.desk_outlined),
+];
+
+// Design Styles, each with its own fixed set of accent-color palettes
+final _styles = [
+  DesignStyle(
+    id: 'japandi',
+    title: 'Japandi',
+    subtitle: 'Warm Minimalist',
+    colorOptions: [
+      ColorOption(
+        id: 'warm_oat_cream',
+        title: 'Warm Oat & Cream',
+        colors: const [Color(0xFFE8DCC8), Color(0xFFF7F2E9)],
+      ),
+      ColorOption(
+        id: 'muted_sage_green',
+        title: 'Muted Sage Green',
+        colors: const [Color(0xFFA7B29A), Color(0xFF7E8B76)],
+      ),
+      ColorOption(
+        id: 'soft_terracotta',
+        title: 'Soft Terracotta',
+        colors: const [Color(0xFFE0977C), Color(0xFFEFC3A8)],
+      ),
+    ],
+  ),
+
+  DesignStyle(
+    id: 'industrial_loft',
+    title: 'Industrial / Loft',
+    subtitle: 'Raw & Edgy',
+    colorOptions: [
+      ColorOption(
+        id: 'raw_concrete_matte_black',
+        title: 'Raw Concrete & Matte Black',
+        colors: const [Color(0xFF9C9C97), Color(0xFF2A2A2A)],
+      ),
+      ColorOption(
+        id: 'rusty_brick_leather',
+        title: 'Rusty Brick & Leather',
+        colors: const [Color(0xFFA35A3A), Color(0xFF5A3825)],
+      ),
+      ColorOption(
+        id: 'dark_navy_blue',
+        title: 'Dark Navy Blue',
+        colors: const [Color(0xFF1E2A4A), Color(0xFF10182C)],
+      ),
+    ],
+  ),
+
+  DesignStyle(
+    id: 'modern_luxury',
+    title: 'Modern Luxury',
+    subtitle: 'Sleek & Upscale',
+    colorOptions: [
+      ColorOption(
+        id: 'ivory_champagne_gold',
+        title: 'Ivory & Champagne Gold',
+        colors: const [Color(0xFFF6F1E4), Color(0xFFD8B47E)],
+      ),
+      ColorOption(
+        id: 'emerald_green_brass',
+        title: 'Emerald Green & Brass',
+        colors: const [Color(0xFF0E6E4E), Color(0xFFB68A4E)],
+      ),
+      ColorOption(
+        id: 'midnight_blue_silver',
+        title: 'Midnight Blue & Silver',
+        colors: const [Color(0xFF0C1E3E), Color(0xFFC3C6CC)],
+      ),
+    ],
+  ),
+];
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -23,12 +113,31 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
-  final ScrollController _roomTypeScrollController = ScrollController();
-
   @override
-  void dispose() {
-    _roomTypeScrollController.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    // The page opens on a finished choice (the one its photo shows) rather
+    // than on empty controls; anything picked earlier is kept.
+    Future.microtask(() {
+      if (!mounted) return;
+      final state = ref.read(appStateProvider);
+      if (state.selectedRoomType == null) {
+        ref.read(appStateProvider.notifier).selectRoomType(_roomTypes.first);
+      }
+      final style = state.selectedStyle;
+      if (style == null) {
+        _selectStyle(_styles.first);
+      } else if (state.selectedColorOption == null) {
+        ref.read(appStateProvider.notifier).selectColorOption(style.colorOptions.first);
+      }
+    });
+  }
+
+  /// Colors belong to a style, so a new style starts on its own first one.
+  void _selectStyle(DesignStyle style) {
+    ref.read(appStateProvider.notifier)
+      ..selectStyle(style)
+      ..selectColorOption(style.colorOptions.first);
   }
 
   Future<void> pickImage(WidgetRef ref) async {
@@ -60,73 +169,66 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           'without size measurements.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Scan Room'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Upload Anyway'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Scan Room')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Upload Anyway')),
         ],
       ),
     );
     return result ?? false;
   }
 
+  Future<void> _startScan(BuildContext context) async {
+    if (Platform.isAndroid) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Note: Lower Accuracy'),
+          content: const Text(
+            'Android devices do not have a LiDAR sensor.\n\n'
+            'Room scan accuracy will be lower than on an iPhone with LiDAR. '
+            'Tap each room corner as precisely as possible for the best results.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Got it, continue'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !context.mounted) return;
+    }
+    if (context.mounted) context.push('/scan_room');
+  }
+
   Future<void> _showPhotoSourceSheet(BuildContext context, WidgetRef ref) async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const SizedBox(height: 8),
-            Container(
-              width: 40, height: 4,
-              decoration: BoxDecoration(
-                color: AppColors.muted.withValues(alpha: 0.4),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 12),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text('Add Room Photo',
-                    style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.ink)),
+                child: Text('Add Room Photo', style: ctx.text.titleLarge),
               ),
             ),
-            const SizedBox(height: 4),
             ListTile(
-              leading: Container(
-                width: 36, height: 36,
-                decoration: BoxDecoration(
-                  color: AppColors.sageTint,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.view_in_ar_rounded,
-                    size: 18, color: AppColors.sageDeep),
-              ),
-              title: const Text('AR Camera',
-                  style: TextStyle(fontWeight: FontWeight.w600, color: AppColors.ink)),
-              subtitle: const Text('Capture with spatial data',
-                  style: TextStyle(fontSize: 12, color: AppColors.muted)),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              leading: const Icon(Icons.view_in_ar_outlined, color: AppColors.ink),
+              title: Text('AR Camera', style: ctx.text.titleMedium),
+              subtitle: Text('Capture with spatial data', style: ctx.text.bodySmall),
               onTap: () async {
                 Navigator.pop(ctx);
                 final result = await Navigator.push<ARCaptureState?>(
                   context,
                   MaterialPageRoute(
-                      builder: (_) => const ARPhotoCaptureView(),
-                      fullscreenDialog: true),
+                    builder: (_) => const ARPhotoCaptureView(),
+                    fullscreenDialog: true,
+                  ),
                 );
                 if (result != null && context.mounted) {
                   // Buffer locally only — nothing is sent to Supabase until
@@ -138,19 +240,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               },
             ),
             ListTile(
-              leading: Container(
-                width: 36, height: 36,
-                decoration: BoxDecoration(
-                  color: AppColors.sageTint,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.photo_library_rounded,
-                    size: 18, color: AppColors.sageDeep),
-              ),
-              title: const Text('Photo Library',
-                  style: TextStyle(fontWeight: FontWeight.w600, color: AppColors.ink)),
-              subtitle: const Text('Choose an existing photo',
-                  style: TextStyle(fontSize: 12, color: AppColors.muted)),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              leading: const Icon(Icons.photo_library_outlined, color: AppColors.ink),
+              title: Text('Photo Library', style: ctx.text.titleMedium),
+              subtitle: Text('Choose an existing photo', style: ctx.text.bodySmall),
               onTap: () async {
                 Navigator.pop(ctx);
                 final appState = ref.read(appStateProvider);
@@ -158,7 +251,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   if (!context.mounted) return;
                   final proceed = await _confirmUploadWithoutScan(context);
                   if (!proceed) {
-                    if (context.mounted) context.push('/scan');
+                    if (context.mounted) await _startScan(context);
                     return;
                   }
                 }
@@ -174,856 +267,312 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Room Types the app supports
-    final roomTypes = [
-      RoomType(
-        id: 'living_room',
-        title: 'Living Room',
-        icon: Icons.weekend_rounded,
-      ),
-
-      RoomType(id: 'bedroom', title: 'Bedroom', icon: Icons.bed_rounded),
-
-      RoomType(
-        id: 'dining_room',
-        title: 'Dining Room',
-        icon: Icons.table_restaurant_rounded,
-      ),
-
-      RoomType(id: 'kitchen', title: 'Kitchen', icon: Icons.kitchen_rounded),
-
-      RoomType(
-        id: 'home_office',
-        title: 'Home Office',
-        icon: Icons.work_rounded,
-      ),
-    ];
-
-    // Design Styles, each with its own fixed set of accent-color palettes
-    final styles = [
-      DesignStyle(
-        id: 'japandi',
-        title: 'Japandi',
-        subtitle: 'Warm Minimalist',
-        colorOptions: [
-          ColorOption(
-            id: 'warm_oat_cream',
-            title: 'Warm Oat & Cream',
-            colors: const [Color(0xFFE8DCC8), Color(0xFFF7F2E9)],
-          ),
-          ColorOption(
-            id: 'muted_sage_green',
-            title: 'Muted Sage Green',
-            colors: const [Color(0xFFA7B29A), Color(0xFF7E8B76)],
-          ),
-          ColorOption(
-            id: 'soft_terracotta',
-            title: 'Soft Terracotta',
-            colors: const [Color(0xFFE0977C), Color(0xFFEFC3A8)],
-          ),
-        ],
-      ),
-
-      DesignStyle(
-        id: 'industrial_loft',
-        title: 'Industrial / Loft',
-        subtitle: 'Raw & Edgy',
-        colorOptions: [
-          ColorOption(
-            id: 'raw_concrete_matte_black',
-            title: 'Raw Concrete & Matte Black',
-            colors: const [Color(0xFF9C9C97), Color(0xFF2A2A2A)],
-          ),
-          ColorOption(
-            id: 'rusty_brick_leather',
-            title: 'Rusty Brick & Leather',
-            colors: const [Color(0xFFA35A3A), Color(0xFF5A3825)],
-          ),
-          ColorOption(
-            id: 'dark_navy_blue',
-            title: 'Dark Navy Blue',
-            colors: const [Color(0xFF1E2A4A), Color(0xFF10182C)],
-          ),
-        ],
-      ),
-
-      DesignStyle(
-        id: 'modern_luxury',
-        title: 'Modern Luxury',
-        subtitle: 'Sleek & Upscale',
-        colorOptions: [
-          ColorOption(
-            id: 'ivory_champagne_gold',
-            title: 'Ivory & Champagne Gold',
-            colors: const [Color(0xFFF6F1E4), Color(0xFFD8B47E)],
-          ),
-          ColorOption(
-            id: 'emerald_green_brass',
-            title: 'Emerald Green & Brass',
-            colors: const [Color(0xFF0E6E4E), Color(0xFFB68A4E)],
-          ),
-          ColorOption(
-            id: 'midnight_blue_silver',
-            title: 'Midnight Blue & Silver',
-            colors: const [Color(0xFF0C1E3E), Color(0xFFC3C6CC)],
-          ),
-        ],
-      ),
-    ];
-
     final appState = ref.watch(appStateProvider);
+    final notifier = ref.read(appStateProvider.notifier);
 
     final selectedStyle = appState.selectedStyle;
 
     final canGenerate = appState.canGenerateDesign;
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
+    return PhotoPage(
+      minPhoto: math.max(300, 250 * MediaQuery.textScalerOf(context).scale(1)),
+      bottomNavigationBar: const AppFooterNav(current: FooterTab.home),
+      photo: Stack(
+        fit: StackFit.expand,
+        children: [
+          ///////////////  The room in the selected style (swiping changes it too)
+          _StylePager(
+            styles: _styles,
+            roomId: appState.selectedRoomType?.id,
+            selected: selectedStyle,
+            onSelected: _selectStyle,
+          ),
 
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-
-              children: [
-                const SizedBox(height: 16),
-
-                ///////////////  App Title + AI Model Picker
-                Row(
+          ///////////////  App Title + AI Model Picker, App Subtitle
+          SafeArea(
+            bottom: false,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 16, 0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Text.rich(
-                        TextSpan(
-                          children: [
-                            TextSpan(
-                              text: 'Smart ',
-                              style: TextStyle(fontWeight: FontWeight.bold),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: IgnorePointer(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                'Smart Decorator',
+                                style: context.text.headlineSmall?.copyWith(color: Colors.white),
+                              ),
                             ),
-                            TextSpan(
-                              text: 'Decorator',
-                              style: TextStyle(fontWeight: FontWeight.normal),
-                            ),
-                          ],
+                          ),
                         ),
-                        style: TextStyle(
-                          fontSize: 34,
-                          height: 1.2,
-                          color: AppColors.ink,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Row(
-                        children: [
-                          AiModelPicker(
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 168),
+                          child: AiModelPicker(
                             selected: appState.selectedAiModel,
-                            onSelected: (model) {
-                              ref
-                                  .read(appStateProvider.notifier)
-                                  .selectAiModel(model);
-                            },
+                            onSelected: notifier.selectAiModel,
                           ),
-                          const SizedBox(width: 6),
-                          IconButton(
-                            tooltip: 'Size Extraction Test',
-                            icon: const Icon(Icons.science_outlined),
-                            onPressed: () => context.push('/test'),
-                          ),
-                        ],
+                        ),
+                        const SizedBox(width: 8),
+                        GlassPill(
+                          icon: Icons.science_outlined,
+                          tooltip: 'Size Extraction Test',
+                          onTap: () => context.push('/test'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 15),
+                    IgnorePointer(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 250),
+                        child: Text(
+                          'Scan to Visualize & Shop Your Dream Room',
+                          style: context.text.bodyLarge?.copyWith(color: Colors.white),
+                        ),
                       ),
                     ),
                   ],
                 ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      panel: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ///////////////  Room Type Options
+          _RoomTabs(
+            rooms: _roomTypes,
+            selectedId: appState.selectedRoomType?.id,
+            onSelected: notifier.selectRoomType,
+          ),
 
-                const SizedBox(height: 6),
-
-                ///////////////  App Subtitle
-                const Text(
-                  'Scan to Visualize & Shop Your Dream Room',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: AppColors.muted,
-                    height: 1.4,
-                  ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 7, 20, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ///////////////  Design Style Options
+                _StyleCards(
+                  styles: _styles,
+                  roomId: appState.selectedRoomType?.id,
+                  selectedId: selectedStyle?.id,
+                  onSelected: _selectStyle,
                 ),
 
-                const SizedBox(height: 28),
+                const SizedBox(height: 14),
 
-                ///////////////  Room Type Options
-                const _SectionLabel('Choose a Room Type'),
+                ///////////////  Color Options (depend on the selected style)
+                _ColorBar(
+                  options: (selectedStyle ?? _styles.first).colorOptions,
+                  selectedId: appState.selectedColorOption?.id,
+                  onSelected: notifier.selectColorOption,
+                ),
+
+                const SizedBox(height: 16),
+
+                ///////////////  Step 1 — LiDAR Scan, Step 2 — Add Room Photo
+                Row(
+                  children: [
+                    Expanded(
+                      child: _Step(
+                        leading: const ScanBracketIcon(
+                          size: 22,
+                          color: AppColors.ink,
+                          strokeWidth: 2.4,
+                        ),
+                        title: 'Scan Your Room',
+                        detail: appState.scanCompleted ? 'Scan complete' : 'Scan Room with LiDAR',
+                        onTap: () => _startScan(context),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: appState.uploadedImage == null
+                          ? _Step(
+                              leading: const Icon(Icons.add_a_photo_outlined, size: 26),
+                              title: 'Add Room Photo',
+                              detail: appState.scanCompleted
+                                  ? 'Take a photo or Upload photo'
+                                  : 'You can skip the scan',
+                              onTap: () => _showPhotoSourceSheet(context, ref),
+                            )
+                          : _UploadedPhoto(
+                              image: FileImage(appState.uploadedImage!),
+                              onTap: () => _showPhotoSourceSheet(context, ref),
+                              onRemove: notifier.clearUploadedImage,
+                            ),
+                    ),
+                  ],
+                ),
 
                 const SizedBox(height: 12),
 
-                SizedBox(
-                  height: 112,
-                  child: Scrollbar(
-                    controller: _roomTypeScrollController,
-                    thumbVisibility: true,
-                    trackVisibility: false,
-                    thickness: 4,
-                    radius: const Radius.circular(4),
-                    child: ListView.separated(
-                      controller: _roomTypeScrollController,
-                      padding: const EdgeInsets.only(bottom: 14),
-                      scrollDirection: Axis.horizontal,
-                      itemCount: roomTypes.length,
-                      separatorBuilder: (context, _) =>
-                          const SizedBox(width: 10),
-                      itemBuilder: (context, index) {
-                        final room = roomTypes[index];
-                        final selected =
-                            appState.selectedRoomType?.id == room.id;
-
-                        return GestureDetector(
-                          onTap: () {
-                            ref
-                                .read(appStateProvider.notifier)
-                                .selectRoomType(room);
-                          },
-
-                          child: AnimatedContainer(
-                            width: 84,
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            duration: const Duration(milliseconds: 180),
-
-                            decoration: BoxDecoration(
-                              color: AppColors.surface,
-                              borderRadius: BorderRadius.circular(16),
-
-                              boxShadow: selected
-                                  ? [
-                                      BoxShadow(
-                                        color: AppColors.ink.withValues(
-                                          alpha: 0.08,
-                                        ),
-                                        blurRadius: 14,
-                                        offset: const Offset(0, 6),
-                                      ),
-                                    ]
-                                  : [],
-
-                              border: Border.all(
-                                color: selected
-                                    ? AppColors.sage
-                                    : Colors.transparent,
-                                width: 1.5,
-                              ),
-                            ),
-
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: selected
-                                        ? AppColors.sageTint
-                                        : AppColors.sandTint,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Icon(
-                                    room.icon,
-                                    size: 20,
-                                    color: selected
-                                        ? AppColors.sageDeep
-                                        : AppColors.brassDeep,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  room.title,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: selected
-                                        ? AppColors.ink
-                                        : AppColors.muted,
-                                  ),
-                                ),
-                              ],
+                ///////////////  Generate Design Button
+                GestureDetector(
+                  onLongPress: canGenerate ? () => context.push('/test') : null,
+                  child: FilledButton(
+                    onPressed: () {
+                      if (canGenerate) {
+                        debugPrint('Generate Design Tapped');
+                        context.go('/processing');
+                        return;
+                      }
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Please select room type, style, color, and uplaod your room image',
                             ),
                           ),
                         );
-                      },
-                    ),
+                    },
+                    child: const Text('Generate Design'),
                   ),
                 ),
-
-                const SizedBox(height: 26),
-
-                ///////////////  Design Style Options
-                const _SectionLabel('Choose a Style'),
-
-                const SizedBox(height: 12),
-
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: styles.map((style) {
-                    final selected = selectedStyle?.id == style.id;
-
-                    return Expanded(
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          right: style == styles.last ? 0 : 10,
-                        ),
-                        child: GestureDetector(
-                          onTap: () {
-                            ref
-                                .read(appStateProvider.notifier)
-                                .selectStyle(style);
-                          },
-
-                          child: AnimatedContainer(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 14,
-                              horizontal: 6,
-                            ),
-                            duration: const Duration(milliseconds: 180),
-
-                            decoration: BoxDecoration(
-                              color: AppColors.surface,
-                              borderRadius: BorderRadius.circular(16),
-
-                              boxShadow: selected
-                                  ? [
-                                      BoxShadow(
-                                        color: AppColors.ink.withValues(
-                                          alpha: 0.08,
-                                        ),
-                                        blurRadius: 14,
-                                        offset: const Offset(0, 6),
-                                      ),
-                                    ]
-                                  : [],
-
-                              border: Border.all(
-                                color: selected
-                                    ? AppColors.sage
-                                    : Colors.transparent,
-                                width: 1.5,
-                              ),
-                            ),
-
-                            child: Column(
-                              children: [
-                                Container(
-                                  width: 40,
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: selected
-                                        ? AppColors.sageTint
-                                        : AppColors.sandTint,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Icon(
-                                    _styleIcon(style.id),
-                                    size: 20,
-                                    color: selected
-                                        ? AppColors.sageDeep
-                                        : AppColors.brassDeep,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  style.title,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: selected
-                                        ? AppColors.ink
-                                        : AppColors.muted,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  style.subtitle,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontSize: 9.5,
-                                    color: AppColors.muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-
-                const SizedBox(height: 26),
-
-                ///////////////  Color Options (depend on the selected style)
-                const _SectionLabel('Choose a Color'),
-
-                const SizedBox(height: 12),
-
-                if (selectedStyle == null)
-                  Text(
-                    'Pick a style above to see its color options',
-                    style: TextStyle(fontSize: 12.5, color: AppColors.muted),
-                  )
-                else
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: selectedStyle.colorOptions.map((colorOption) {
-                      final selected =
-                          appState.selectedColorOption?.id == colorOption.id;
-
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 16),
-                        child: GestureDetector(
-                          onTap: () {
-                            ref
-                                .read(appStateProvider.notifier)
-                                .selectColorOption(colorOption);
-                          },
-
-                          child: Column(
-                            children: [
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 180),
-                                width: 46,
-                                height: 46,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: colorOption.colors,
-                                  ),
-                                  border: Border.all(
-                                    color: selected
-                                        ? AppColors.sage
-                                        : Colors.transparent,
-                                    width: 2.5,
-                                  ),
-                                ),
-                                child: selected
-                                    ? Icon(
-                                        Icons.check_rounded,
-                                        color: _iconColorFor(
-                                          colorOption.colors.first,
-                                        ),
-                                        size: 20,
-                                      )
-                                    : null,
-                              ),
-                              const SizedBox(height: 6),
-                              SizedBox(
-                                width: 72,
-                                child: Text(
-                                  colorOption.title,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w500,
-                                    color: selected
-                                        ? AppColors.ink
-                                        : AppColors.muted,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-
-                const SizedBox(height: 26),
-
-                ///////////////  Step 1 — LiDAR Scan Card
-                _StepLabel(
-                  step: 1,
-                  title: 'Scan Your Room',
-                  done: appState.scanCompleted,
-                ),
-
-                const SizedBox(height: 12),
-
-                Builder(builder: (context) {
-                  final scanDone = appState.scanCompleted;
-                  return Stack(
-                    children: [
-                      Material(
-                        color: scanDone
-                            ? const Color(0xFF2E6B4F)   // darker green when done
-                            : AppColors.sageDeep,
-                        borderRadius: BorderRadius.circular(20),
-                        clipBehavior: Clip.antiAlias,
-
-                        child: InkWell(
-                          onTap: () async {
-                            if (Platform.isAndroid) {
-                              final proceed = await showDialog<bool>(
-                                context: context,
-                                builder: (ctx) => AlertDialog(
-                                  title: const Text('Note: Lower Accuracy'),
-                                  content: const Text(
-                                    'Android devices do not have a LiDAR sensor.\n\n'
-                                    'Room scan accuracy will be lower than on an iPhone with LiDAR. '
-                                    'Tap each room corner as precisely as possible for the best results.',
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => Navigator.pop(ctx, false),
-                                      child: const Text('Cancel'),
-                                    ),
-                                    ElevatedButton(
-                                      onPressed: () => Navigator.pop(ctx, true),
-                                      child: const Text('Got it, continue'),
-                                    ),
-                                  ],
-                                ),
-                              );
-                              if (proceed != true || !context.mounted) return;
-                            }
-                            if (context.mounted) context.push('/scan_room');
-                          },
-
-                          child: Padding(
-                            padding: const EdgeInsets.all(18),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      // "Done" chip shown above title when scan complete
-                                      if (scanDone) ...[
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 8, vertical: 3),
-                                          decoration: BoxDecoration(
-                                            color: Colors.greenAccent.withValues(alpha: 0.2),
-                                            borderRadius: BorderRadius.circular(20),
-                                            border: Border.all(
-                                                color: Colors.greenAccent.withValues(alpha: 0.6)),
-                                          ),
-                                          child: const Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(Icons.check_circle_rounded,
-                                                  size: 12, color: Colors.greenAccent),
-                                              SizedBox(width: 4),
-                                              Text('Scan complete',
-                                                  style: TextStyle(
-                                                      fontSize: 11,
-                                                      color: Colors.greenAccent,
-                                                      fontWeight: FontWeight.w600)),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(height: 8),
-                                      ],
-
-                                      Text(
-                                        scanDone
-                                            ? 'Room Scanned'
-                                            : 'Scan Room\nwith LiDAR',
-                                        style: const TextStyle(
-                                          fontSize: 17,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-
-                                      const SizedBox(height: 6),
-
-                                      Text(
-                                        scanDone
-                                            ? 'Tap to scan again'
-                                            : 'Precise 3D Room Scan with suitable iOS device',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: Colors.white.withValues(alpha: 0.75),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-
-                                const SizedBox(width: 12),
-
-                                scanDone
-                                    ? Container(
-                                        width: 64,
-                                        height: 64,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: Colors.greenAccent.withValues(alpha: 0.15),
-                                          border: Border.all(
-                                              color: Colors.greenAccent.withValues(alpha: 0.5),
-                                              width: 2),
-                                        ),
-                                        child: const Icon(Icons.check_rounded,
-                                            color: Colors.greenAccent, size: 32),
-                                      )
-                                    : LidarScanGraphic(
-                                        size: 64,
-                                        bracketColor: AppColors.brass,
-                                      ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-                }),
-
-                const SizedBox(height: 18),
-
-                ///////////////  Step 2 — Add Room Photo
-                _StepLabel(
-                  step: 2,
-                  title: 'Add Room Photo',
-                  done: appState.uploadedImage != null,
-                  locked: !appState.scanCompleted,
-                ),
-
-                const SizedBox(height: 12),
-
-                if (appState.uploadedImage == null)
-                  ///////////////  Upload / AR Camera Button
-                  Opacity(
-                    opacity: appState.scanCompleted ? 1.0 : 0.45,
-                    child: GestureDetector(
-                      onTap: () => _showPhotoSourceSheet(context, ref),
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 18,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: AppColors.muted.withValues(alpha: 0.35),
-                            width: 1.4,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: AppColors.sageTint,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(
-                                appState.scanCompleted
-                                    ? Icons.add_a_photo_rounded
-                                    : Icons.lock_outline_rounded,
-                                size: 18,
-                                color: AppColors.sageDeep,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                appState.scanCompleted
-                                    ? 'Take a photo or Upload photo'
-                                    : 'Complete Step 1 first',
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.ink,
-                                ),
-                              ),
-                            ),
-                            const Icon(Icons.chevron_right_rounded,
-                                color: AppColors.muted, size: 20),
-                          ],
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: Stack(
-                      children: [
-                        Image.file(
-                          appState.uploadedImage!,
-                          height: 150,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                        ),
-                        Positioned(
-                          top: 10,
-                          right: 10,
-                          child: Material(
-                            color: AppColors.ink.withValues(alpha: 0.55),
-                            shape: const CircleBorder(),
-                            child: IconButton(
-                              tooltip: 'Remove photo',
-                              iconSize: 18,
-                              icon: const Icon(
-                                Icons.close_rounded,
-                                color: Colors.white,
-                              ),
-                              onPressed: () {
-                                ref
-                                    .read(appStateProvider.notifier)
-                                    .clearUploadedImage();
-                              },
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                const SizedBox(height: 26),
-
-                ///////////////  Generate Design Button
-                SizedBox(
-                  width: double.infinity,
-                  height: 56,
-
-                  child: GestureDetector(
-                    onLongPress: canGenerate
-                        ? () => context.push('/test')
-                        : null,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: canGenerate
-                            ? AppColors.brass
-                            : AppColors.brass.withValues(alpha: 0.45),
-                        foregroundColor: AppColors.ink,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                      ),
-
-                      onPressed: canGenerate
-                          ? () {
-                              debugPrint('Generate Design Tapped');
-                              context.go('/processing');
-                            }
-                          : null,
-
-                      child: const Text(
-                        'Generate Design',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                if (!canGenerate) ...[
-                  const SizedBox(height: 10),
-
-                  const Center(
-                    child: Text(
-                      'Please select room type, style, color, and uplaod your room image',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 12, color: AppColors.muted),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 36),
               ],
             ),
           ),
-        ),
+        ],
       ),
-
-      bottomNavigationBar: const AppFooterNav(current: FooterTab.home),
     );
   }
 }
 
-IconData _styleIcon(String styleId) {
-  switch (styleId) {
-    case 'industrial_loft':
-      return Icons.factory_rounded;
-    case 'modern_luxury':
-      return Icons.diamond_rounded;
-    case 'japandi':
-    default:
-      return Icons.spa_rounded;
-  }
-}
+/// The styles, one full-bleed room each: swiping to one picks it. The photo
+/// shows the room type being decorated.
+class _StylePager extends StatefulWidget {
+  final List<DesignStyle> styles;
+  final String? roomId;
+  final DesignStyle? selected;
+  final ValueChanged<DesignStyle> onSelected;
 
-/// Picks a legible checkmark color against a swatch's first color, since
-/// the color options range from very light (ivory) to very dark (navy).
-Color _iconColorFor(Color background) {
-  return background.computeLuminance() > 0.55 ? AppColors.ink : Colors.white;
-}
-
-class _StepLabel extends StatelessWidget {
-  final int step;
-  final String title;
-  final bool done;
-  final bool locked;
-
-  const _StepLabel({
-    required this.step,
-    required this.title,
-    this.done = false,
-    this.locked = false,
+  const _StylePager({
+    required this.styles,
+    required this.roomId,
+    required this.selected,
+    required this.onSelected,
   });
 
   @override
-  Widget build(BuildContext context) {
-    final Color circleColor = done
-        ? AppColors.sage
-        : locked
-            ? AppColors.muted.withValues(alpha: 0.35)
-            : AppColors.sageDeep;
-    final Color textColor = locked ? AppColors.muted : AppColors.ink;
+  State<_StylePager> createState() => _StylePagerState();
+}
 
-    return Row(
+class _StylePagerState extends State<_StylePager> {
+  late int _page = math.max(0, widget.styles.indexWhere((s) => s.id == widget.selected?.id));
+  late final PageController _controller = PageController(initialPage: _page);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  // Counts the slides started from a tap. While one runs, the styles it passes
+  // on the way are not reported as picked.
+  int _slides = 0;
+  bool _sliding = false;
+
+  @override
+  void didUpdateWidget(_StylePager old) {
+    super.didUpdateWidget(old);
+    // Picked from the cards below: bring its room into view.
+    final page = widget.styles.indexWhere((s) => s.id == widget.selected?.id);
+    if (page >= 0 && page != _page) _goTo(page);
+  }
+
+  Future<void> _goTo(int page) async {
+    _page = page;
+    final slide = ++_slides;
+    _sliding = true;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      // After this frame: jumping notifies listeners, which a build may not do.
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted) _controller.jumpToPage(page);
+    } else {
+      await _controller.animateToPage(
+        page,
+        duration: const Duration(milliseconds: 360),
+        curve: Curves.easeInOutCubic,
+      );
+    }
+    if (slide == _slides) _sliding = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final room = widget.roomId ?? _roomTypes.first.id;
+
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        Container(
-          width: 22,
-          height: 22,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: done ? circleColor : Colors.transparent,
-            border: done ? null : Border.all(color: circleColor, width: 1.8),
-          ),
-          child: Center(
-            child: done
-                ? const Icon(Icons.check_rounded, size: 13, color: Colors.white)
-                : Text(
-                    '$step',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: locked ? AppColors.muted : AppColors.sageDeep,
+        ScrollConfiguration(
+          // A mouse can drag it too (web, desktop).
+          behavior: ScrollConfiguration.of(
+            context,
+          ).copyWith(dragDevices: PointerDeviceKind.values.toSet(), scrollbars: false),
+          child: PageView.builder(
+            controller: _controller,
+            itemCount: widget.styles.length,
+            onPageChanged: (page) {
+              if (_sliding) return;
+              _page = page;
+              widget.onSelected(widget.styles[page]);
+            },
+            itemBuilder: (context, index) {
+              final style = widget.styles[index];
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 320),
+                    layoutBuilder: (current, previous) =>
+                        Stack(fit: StackFit.expand, children: [...previous, ?current]),
+                    child: Image.asset(
+                      'assets/images/room_${room}_${style.id}.jpg',
+                      key: ValueKey(room),
+                      fit: BoxFit.cover,
+                      excludeFromSemantics: true,
+                      errorBuilder: (context, error, stackTrace) =>
+                          const ColoredBox(color: AppColors.muted),
                     ),
                   ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          title.toUpperCase(),
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.6,
-            color: textColor,
+                  const PhotoShade(top: 0.78),
+                  Positioned(
+                    left: 20,
+                    right: 20,
+                    bottom: 18,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            style.title,
+                            style: context.text.displaySmall?.copyWith(color: Colors.white),
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          style.subtitle,
+                          style: context.text.titleSmall?.copyWith(color: Colors.white),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ],
@@ -1031,20 +580,389 @@ class _StepLabel extends StatelessWidget {
   }
 }
 
-class _SectionLabel extends StatelessWidget {
-  final String text;
-  const _SectionLabel(this.text);
+/// The styles as picture cards, all in view at once; the picked one is framed
+/// and ticked.
+class _StyleCards extends StatelessWidget {
+  final List<DesignStyle> styles;
+  final String? roomId;
+  final String? selectedId;
+  final ValueChanged<DesignStyle> onSelected;
+
+  const _StyleCards({
+    required this.styles,
+    required this.roomId,
+    required this.selectedId,
+    required this.onSelected,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      text.toUpperCase(),
-      style: const TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        letterSpacing: 0.6,
-        color: AppColors.ink,
+    final room = roomId ?? _roomTypes.first.id;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Choose a Style', style: context.text.titleSmall),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (i, style) in styles.indexed) ...[
+              if (i > 0) const SizedBox(width: 8),
+              Expanded(
+                child: _StyleCard(
+                  title: style.title,
+                  photo: 'assets/images/room_${room}_${style.id}.jpg',
+                  selected: style.id == selectedId,
+                  onTap: () => onSelected(style),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _StyleCard extends StatelessWidget {
+  final String title;
+  final String photo;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _StyleCard({
+    required this.title,
+    required this.photo,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: title,
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Stack(
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  height: 70,
+                  // The gap between frame and photo is there either way, so
+                  // nothing moves when the choice changes.
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadius.panel),
+                    border: Border.all(
+                      color: selected ? AppColors.ink : AppColors.line,
+                      width: 2,
+                    ),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(AppRadius.photo - 1),
+                    child: Image.asset(
+                      photo,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      alignment: const Alignment(0, 0.35),
+                      cacheWidth: 360,
+                      gaplessPlayback: true,
+                      errorBuilder: (context, error, stackTrace) =>
+                          const ColoredBox(color: AppColors.wash),
+                    ),
+                  ),
+                ),
+                if (selected)
+                  const Positioned(
+                    right: 10,
+                    top: 10,
+                    child: CircleAvatar(
+                      radius: 10,
+                      backgroundColor: AppColors.ink,
+                      child: Icon(Icons.check, size: 14, color: Colors.white),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.labelMedium?.copyWith(
+                color: selected ? AppColors.ink : AppColors.muted,
+              ),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+class _RoomTabs extends StatelessWidget {
+  final List<RoomType> rooms;
+  final String? selectedId;
+  final ValueChanged<RoomType> onSelected;
+
+  const _RoomTabs({required this.rooms, required this.selectedId, required this.onSelected});
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      label: 'Choose a Room Type',
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(9, 7, 9, 0),
+        child: Row(
+          children: [
+            for (final room in rooms)
+              Builder(
+                builder: (tab) => Semantics(
+                  button: true,
+                  selected: room.id == selectedId,
+                  child: InkWell(
+                    customBorder: const StadiumBorder(),
+                    onTap: () {
+                      onSelected(room);
+                      Scrollable.ensureVisible(
+                        tab,
+                        alignment: 0.5,
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 12),
+                      child: Text(
+                        room.title,
+                        style: context.text.titleLarge?.copyWith(
+                          color: room.id == selectedId ? AppColors.ink : AppColors.faint,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A style's colors joined in one bar: the picked one is opened up and named,
+/// the others make room for it.
+class _ColorBar extends StatelessWidget {
+  final List<ColorOption> options;
+  final String? selectedId;
+  final ValueChanged<ColorOption> onSelected;
+
+  const _ColorBar({required this.options, required this.selectedId, required this.onSelected});
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.8);
+
+    return Semantics(
+      container: true,
+      label: 'Choose a Color',
+      child: Container(
+        height: 66 * scale,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(borderRadius: BorderRadius.circular(AppRadius.panel)),
+        // Barely there: keeps an ivory end from melting into the page.
+        foregroundDecoration: BoxDecoration(
+          border: Border.all(color: const Color(0x0F000000)),
+          borderRadius: BorderRadius.circular(AppRadius.panel),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final option in options)
+              TweenAnimationBuilder<double>(
+                key: ValueKey(option.id),
+                tween: Tween(end: option.id == selectedId ? 2.3 : 1),
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+                builder: (context, share, child) =>
+                    Expanded(flex: (share * 1000).round(), child: child!),
+                child: _ColorSegment(
+                  option: option,
+                  selected: option.id == selectedId,
+                  onTap: () => onSelected(option),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ColorSegment extends StatelessWidget {
+  final ColorOption option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ColorSegment({required this.option, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = option.colors.first;
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: option.title,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: option.title,
+        excludeFromSemantics: true,
+        child: Material(
+          color: color,
+          child: InkWell(
+            onTap: onTap,
+            child: !selected
+                ? null
+                : Align(
+                    alignment: Alignment.bottomLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 10, 10),
+                      child: Text(
+                        option.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.text.labelMedium?.copyWith(
+                          color: color.computeLuminance() > 0.18 ? Colors.black : Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Step extends StatelessWidget {
+  final Widget leading;
+  final String title;
+  final String detail;
+  final VoidCallback onTap;
+
+  const _Step({
+    required this.leading,
+    required this.title,
+    required this.detail,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = AppColors.ink;
+    return Semantics(
+      button: true,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.panel),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 72),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 30,
+                child: IconTheme(
+                  data: IconThemeData(color: color),
+                  child: Center(child: leading),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: context.text.titleSmall?.copyWith(color: color)),
+                    Text(detail, style: context.text.bodySmall),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UploadedPhoto extends StatelessWidget {
+  final ImageProvider image;
+  final VoidCallback onTap;
+  final VoidCallback onRemove;
+
+  const _UploadedPhoto({required this.image, required this.onTap, required this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Semantics(
+          button: true,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppRadius.photo),
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 72),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(AppRadius.photo),
+                    child: Image(image: image, width: 54, height: 54, fit: BoxFit.cover),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text('Add Room Photo', style: context.text.titleSmall)),
+                ],
+              ),
+            ),
+          ),
+        ),
+        // A small cross on the photo's corner, with a larger area to hit.
+        Positioned(
+          left: 24,
+          top: 0,
+          child: Tooltip(
+            message: 'Remove photo',
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onRemove,
+              child: const SizedBox(
+                width: 40,
+                height: 36,
+                child: Align(
+                  alignment: Alignment(0.55, -0.45),
+                  child: CircleAvatar(
+                    radius: 9,
+                    backgroundColor: Colors.black,
+                    child: Icon(Icons.close, size: 12, color: Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
